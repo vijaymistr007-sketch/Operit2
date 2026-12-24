@@ -1,0 +1,144 @@
+name: Deploy Web Experience
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      RUSTFLAGS: -Awarnings
+      RUST_TOOLCHAIN_VERSION: 1.95.0
+      FVM_VERSION: 4.3.0
+
+    steps:
+      - name: Require main for production deployment
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Production deployment must run from main."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install bootstrap Dart
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: 3.11.5
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Prepare Web build hook dependencies
+        run: |
+          python -m venv .venv
+          npm install --prefix .ci-tools/typescript --no-audit --no-fund typescript@5.9.3
+
+      - name: Install built-in workflow plugin dependencies
+        working-directory: plugins/packages/buildin/workflow
+        run: |
+          corepack enable pnpm
+          corepack pnpm install --frozen-lockfile
+
+      - name: Install Theme Studio dependencies
+        working-directory: tools/apps/external/theme-studio/studio
+        run: npm ci --include=optional
+
+      - name: Install FVM
+        run: |
+          dart pub global activate fvm "$FVM_VERSION"
+          echo "$HOME/.pub-cache/bin" >> "$GITHUB_PATH"
+
+      - name: Install project Flutter SDK
+        working-directory: apps/flutter/app
+        run: fvm install --skip-pub-get
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+          targets: wasm32-unknown-unknown
+
+      - name: Prepare runtime plugin assets
+        run: python3 plugins/tools/sync_plugin_packages.py --source runtime --no-hot-reload
+
+      - name: Prepare bundled models.dev catalog
+        run: python3 tools/build_scripts/models_dev_bundle.py
+
+      - name: Generate Dart proxy artifacts
+        run: |
+          cargo check --manifest-path core/crates/proxy/local/Cargo.toml --quiet
+          test -s apps/flutter/app/lib/core/proxy/generated/CoreProxyClients.g.dart
+          test -s apps/flutter/app/lib/core/proxy/generated/CoreProxyModels.g.dart
+
+      - name: Install Flutter bridge locked wasm-bindgen CLI
+        run: |
+          WASM_BINDGEN_VERSION="$(python3 -c 'import pathlib, tomllib; lock = tomllib.loads(pathlib.Path("apps/flutter/native/operit-flutter-bridge/Cargo.lock").read_text("utf-8")); print(next(p["version"] for p in lock["package"] if p["name"] == "wasm-bindgen"))')"
+          cargo install wasm-bindgen-cli --version "${WASM_BINDGEN_VERSION}" --locked
+
+      - name: Build Flutter Web experience
+        working-directory: apps/flutter/app
+        run: fvm flutter build web --release --no-wasm-dry-run --no-web-resources-cdn --base-href /
+
+      - name: Install Theme Studio locked wasm-bindgen CLI
+        run: |
+          WASM_BINDGEN_VERSION="$(python3 -c 'import pathlib, tomllib; lock = tomllib.loads(pathlib.Path("core/Cargo.lock").read_text("utf-8")); print(next(p["version"] for p in lock["package"] if p["name"] == "wasm-bindgen"))')"
+          cargo install wasm-bindgen-cli --version "${WASM_BINDGEN_VERSION}" --locked
+
+      - name: Build Theme Studio (/theme/)
+        run: |
+          RELEASE_ID="ci-${GITHUB_SHA::12}"
+          FLUTTER_SDK_DIR="$(cd apps/flutter/app && fvm flutter --version --machine | python3 -c 'import json,sys; print(json.load(sys.stdin)["flutterRoot"])')"
+          python3 tools/apps/external/theme-studio/build_preview.py \
+            --renderer-release-id "${RELEASE_ID}" \
+            --flutter-sdk "${FLUTTER_SDK_DIR}" \
+            --wasm-bindgen "$(command -v wasm-bindgen)" \
+            --base-prefix "/theme"
+          cd tools/apps/external/theme-studio/studio
+          OPERIT_THEME_RENDERER_RELEASE_ID="${RELEASE_ID}" \
+          OPERIT_STUDIO_BASE_PREFIX="/theme" \
+          npm run build
+          mkdir -p ../../../../../apps/flutter/app/build/web/theme
+          cp -a dist/. ../../../../../apps/flutter/app/build/web/theme/
+
+      - name: Configure Web custom domain
+        run: |
+          printf 'web.operit.app\n' > apps/flutter/app/build/web/CNAME
+          touch apps/flutter/app/build/web/.nojekyll
+
+      - name: Publish to gh-pages branch
+        run: |
+          git fetch --no-tags --depth=1 origin refs/heads/gh-pages
+          publish_dir="$(mktemp -d "$RUNNER_TEMP/operit-gh-pages.XXXXXX")"
+          git worktree add --detach "$publish_dir" FETCH_HEAD
+          git -C "$publish_dir" rm -r --ignore-unmatch -- .
+          cp -a apps/flutter/app/build/web/. "$publish_dir/"
+          git -C "$publish_dir" add --all
+          if ! git -C "$publish_dir" diff --cached --quiet; then
+            git -C "$publish_dir" -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "deploy: $GITHUB_SHA"
+            git -C "$publish_dir" push origin HEAD:refs/heads/gh-pages
+          fi
+
+      - name: Request GitHub Pages build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"
