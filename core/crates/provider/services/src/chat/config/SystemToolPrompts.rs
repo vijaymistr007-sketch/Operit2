@@ -1,0 +1,914 @@
+use std::collections::{BTreeSet, HashMap};
+use std::fmt::{self, Display};
+
+use operit_host_api::HostEnvironmentDescriptor;
+use operit_tools::PackageExecution::{PACKAGE_WAIT_MAX_MS, PACKAGE_WAIT_MS};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::chat::config::SystemToolPromptsInternal::SystemToolPromptsInternal;
+use crate::chat::hooks::PromptHookRegistry::{PromptHookContext, PromptHookRegistry};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolParameterSchema {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub value_type: String,
+    pub description: String,
+    pub required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolPrompt {
+    pub name: String,
+    pub description: String,
+    pub parameters: String,
+    #[serde(rename = "parametersStructured")]
+    pub parameters_structured: Vec<ToolParameterSchema>,
+    pub details: String,
+    pub notes: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemToolPromptCategory {
+    #[serde(rename = "categoryName")]
+    pub category_name: String,
+    #[serde(rename = "categoryHeader")]
+    pub category_header: String,
+    pub tools: Vec<ToolPrompt>,
+    #[serde(rename = "categoryFooter")]
+    pub category_footer: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManageableToolPrompt {
+    #[serde(rename = "categoryName")]
+    pub category_name: String,
+    pub name: String,
+    pub description: String,
+}
+
+pub struct SystemToolPrompts;
+
+impl Display for ToolParameterSchema {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.default {
+            Some(default) => write!(
+                f,
+                "- {} ({}, {}, default={}): {}",
+                self.name,
+                self.value_type,
+                if self.required {
+                    "required"
+                } else {
+                    "optional"
+                },
+                default,
+                self.description
+            ),
+            None => write!(
+                f,
+                "- {} ({}, {}): {}",
+                self.name,
+                self.value_type,
+                if self.required {
+                    "required"
+                } else {
+                    "optional"
+                },
+                self.description
+            ),
+        }
+    }
+}
+
+impl Display for ToolPrompt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "### {}", self.name)?;
+        writeln!(f, "{}", self.description)?;
+        if !self.parameters_structured.is_empty() {
+            writeln!(f, "Parameters:")?;
+            for parameter in &self.parameters_structured {
+                writeln!(f, "{}", parameter)?;
+            }
+        } else if !self.parameters.is_empty() {
+            writeln!(f, "Parameters: {}", self.parameters)?;
+        }
+        if !self.details.is_empty() {
+            writeln!(f, "{}", self.details)?;
+        }
+        if !self.notes.is_empty() {
+            writeln!(f, "{}", self.notes)?;
+        }
+        Ok(())
+    }
+}
+
+impl Display for SystemToolPromptCategory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "## {}", self.category_name)?;
+        if !self.category_header.is_empty() {
+            writeln!(f, "{}", self.category_header)?;
+        }
+        for tool in &self.tools {
+            writeln!(f)?;
+            write!(f, "{}", tool)?;
+        }
+        if !self.category_footer.is_empty() {
+            writeln!(f)?;
+            write!(f, "{}", self.category_footer)?;
+        }
+        Ok(())
+    }
+}
+
+impl SystemToolPrompts {
+    #[allow(non_snake_case)]
+    pub fn getAIAllCategoriesEn(
+        has_backend_image_recognition: bool,
+        chat_model_has_direct_image: bool,
+        has_backend_audio_recognition: bool,
+        has_backend_video_recognition: bool,
+        chat_model_has_direct_audio: bool,
+        chat_model_has_direct_video: bool,
+        saf_bookmark_names: &[String],
+    ) -> Vec<SystemToolPromptCategory> {
+        Self::getAIAllCategoriesEnForHost(
+            has_backend_image_recognition,
+            chat_model_has_direct_image,
+            has_backend_audio_recognition,
+            has_backend_video_recognition,
+            chat_model_has_direct_audio,
+            chat_model_has_direct_video,
+            saf_bookmark_names,
+            &HostEnvironmentDescriptor::android(),
+        )
+    }
+
+    #[allow(non_snake_case)]
+    pub fn getAIAllCategoriesEnForHost(
+        has_backend_image_recognition: bool,
+        chat_model_has_direct_image: bool,
+        has_backend_audio_recognition: bool,
+        has_backend_video_recognition: bool,
+        chat_model_has_direct_audio: bool,
+        chat_model_has_direct_video: bool,
+        saf_bookmark_names: &[String],
+        host_environment: &HostEnvironmentDescriptor,
+    ) -> Vec<SystemToolPromptCategory> {
+        let mut file_system = file_system_tools_en();
+        file_system = Self::applyHostEnvironmentToCategory(file_system, host_environment, true);
+        vec![
+            basic_tools_en(),
+            file_system,
+            http_tools_en(),
+        ]
+    }
+
+    #[allow(non_snake_case)]
+    pub fn getAllCategoriesEn(
+        has_backend_image_recognition: bool,
+        chat_model_has_direct_image: bool,
+        has_backend_audio_recognition: bool,
+        has_backend_video_recognition: bool,
+        chat_model_has_direct_audio: bool,
+        chat_model_has_direct_video: bool,
+        saf_bookmark_names: &[String],
+    ) -> Vec<SystemToolPromptCategory> {
+        Self::getAllCategoriesEnForHost(
+            has_backend_image_recognition,
+            chat_model_has_direct_image,
+            has_backend_audio_recognition,
+            has_backend_video_recognition,
+            chat_model_has_direct_audio,
+            chat_model_has_direct_video,
+            saf_bookmark_names,
+            &HostEnvironmentDescriptor::android(),
+        )
+    }
+
+    #[allow(non_snake_case)]
+    pub fn getAllCategoriesEnForHost(
+        has_backend_image_recognition: bool,
+        chat_model_has_direct_image: bool,
+        has_backend_audio_recognition: bool,
+        has_backend_video_recognition: bool,
+        chat_model_has_direct_audio: bool,
+        chat_model_has_direct_video: bool,
+        saf_bookmark_names: &[String],
+        host_environment: &HostEnvironmentDescriptor,
+    ) -> Vec<SystemToolPromptCategory> {
+        let mut categories = Self::getAIAllCategoriesEnForHost(
+            has_backend_image_recognition,
+            chat_model_has_direct_image,
+            has_backend_audio_recognition,
+            has_backend_video_recognition,
+            chat_model_has_direct_audio,
+            chat_model_has_direct_video,
+            saf_bookmark_names,
+            host_environment,
+        );
+        categories.extend(SystemToolPromptsInternal::internalToolCategoriesEnForHost(
+            host_environment,
+        ));
+        categories
+    }
+
+    #[allow(non_snake_case)]
+    pub fn getAIAllCategoriesCn(
+        has_backend_image_recognition: bool,
+        chat_model_has_direct_image: bool,
+        has_backend_audio_recognition: bool,
+        has_backend_video_recognition: bool,
+        chat_model_has_direct_audio: bool,
+        chat_model_has_direct_video: bool,
+        saf_bookmark_names: &[String],
+    ) -> Vec<SystemToolPromptCategory> {
+        Self::getAIAllCategoriesCnForHost(
+            has_backend_image_recognition,
+            chat_model_has_direct_image,
+            has_backend_audio_recognition,
+            has_backend_video_recognition,
+            chat_model_has_direct_audio,
+            chat_model_has_direct_video,
+            saf_bookmark_names,
+            &HostEnvironmentDescriptor::android(),
+        )
+    }
+
+    #[allow(non_snake_case)]
+    pub fn getAIAllCategoriesCnForHost(
+        has_backend_image_recognition: bool,
+        chat_model_has_direct_image: bool,
+        has_backend_audio_recognition: bool,
+        has_backend_video_recognition: bool,
+        chat_model_has_direct_audio: bool,
+        chat_model_has_direct_video: bool,
+        saf_bookmark_names: &[String],
+        host_environment: &HostEnvironmentDescriptor,
+    ) -> Vec<SystemToolPromptCategory> {
+        let mut file_system = file_system_tools_cn();
+        file_system = Self::applyHostEnvironmentToCategory(file_system, host_environment, false);
+        vec![
+            basic_tools_cn(),
+            file_system,
+            http_tools_cn(),
+        ]
+    }
+
+    #[allow(non_snake_case)]
+    pub fn getAllCategoriesCn(
+        has_backend_image_recognition: bool,
+        chat_model_has_direct_image: bool,
+        has_backend_audio_recognition: bool,
+        has_backend_video_recognition: bool,
+        chat_model_has_direct_audio: bool,
+        chat_model_has_direct_video: bool,
+        saf_bookmark_names: &[String],
+    ) -> Vec<SystemToolPromptCategory> {
+        Self::getAllCategoriesCnForHost(
+            has_backend_image_recognition,
+            chat_model_has_direct_image,
+            has_backend_audio_recognition,
+            has_backend_video_recognition,
+            chat_model_has_direct_audio,
+            chat_model_has_direct_video,
+            saf_bookmark_names,
+            &HostEnvironmentDescriptor::android(),
+        )
+    }
+
+    #[allow(non_snake_case)]
+    pub fn getAllCategoriesCnForHost(
+        has_backend_image_recognition: bool,
+        chat_model_has_direct_image: bool,
+        has_backend_audio_recognition: bool,
+        has_backend_video_recognition: bool,
+        chat_model_has_direct_audio: bool,
+        chat_model_has_direct_video: bool,
+        saf_bookmark_names: &[String],
+        host_environment: &HostEnvironmentDescriptor,
+    ) -> Vec<SystemToolPromptCategory> {
+        let mut categories = Self::getAIAllCategoriesCnForHost(
+            has_backend_image_recognition,
+            chat_model_has_direct_image,
+            has_backend_audio_recognition,
+            has_backend_video_recognition,
+            chat_model_has_direct_audio,
+            chat_model_has_direct_video,
+            saf_bookmark_names,
+            host_environment,
+        );
+        categories.extend(SystemToolPromptsInternal::internalToolCategoriesCnForHost(
+            host_environment,
+        ));
+        categories
+    }
+
+    /// Returns the built-in tool catalog available for explicit execution access policies.
+    #[allow(non_snake_case)]
+    pub fn getManageableToolPrompts(use_english: bool) -> Vec<ManageableToolPrompt> {
+        let base_categories = if use_english {
+            vec![
+                basic_tools_en(),
+                file_system_tools_en(),
+                http_tools_en(),
+            ]
+        } else {
+            vec![
+                basic_tools_cn(),
+                file_system_tools_cn(),
+                http_tools_cn(),
+            ]
+        };
+        let mut seen = BTreeSet::new();
+        let mut result = Vec::new();
+        for category in base_categories {
+            for tool in category.tools {
+                if seen.insert(tool.name.clone()) {
+                    result.push(ManageableToolPrompt {
+                        category_name: category.category_name.clone(),
+                        name: tool.name,
+                        description: tool.description,
+                    });
+                }
+            }
+        }
+        result
+    }
+
+
+
+    #[allow(non_snake_case)]
+    /// Propagates registered tool-policy errors before exposing any prompt to the model.
+    pub async fn generateToolsPromptEn(
+        prompt_hooks: &PromptHookRegistry,
+        chat_id: Option<String>,
+        has_backend_image_recognition: bool,
+        chat_model_has_direct_image: bool,
+        has_backend_audio_recognition: bool,
+        has_backend_video_recognition: bool,
+        chat_model_has_direct_audio: bool,
+        chat_model_has_direct_video: bool,
+        saf_bookmark_names: &[String],
+        tool_visibility: &HashMap<String, bool>,
+        hook_metadata: HashMap<String, Value>,
+    ) -> Result<String, String> {
+        Self::generateToolsPromptEnForHost(
+            prompt_hooks,
+            chat_id,
+            has_backend_image_recognition,
+            chat_model_has_direct_image,
+            has_backend_audio_recognition,
+            has_backend_video_recognition,
+            chat_model_has_direct_audio,
+            chat_model_has_direct_video,
+            saf_bookmark_names,
+            &HostEnvironmentDescriptor::android(),
+            tool_visibility,
+            hook_metadata,
+        )
+        .await
+    }
+
+    #[allow(non_snake_case)]
+    /// Propagates registered tool-policy errors before exposing any prompt to the model.
+    pub async fn generateToolsPromptEnForHost(
+        prompt_hooks: &PromptHookRegistry,
+        chat_id: Option<String>,
+        has_backend_image_recognition: bool,
+        chat_model_has_direct_image: bool,
+        has_backend_audio_recognition: bool,
+        has_backend_video_recognition: bool,
+        chat_model_has_direct_audio: bool,
+        chat_model_has_direct_video: bool,
+        saf_bookmark_names: &[String],
+        host_environment: &HostEnvironmentDescriptor,
+        tool_visibility: &HashMap<String, bool>,
+        hook_metadata: HashMap<String, Value>,
+    ) -> Result<String, String> {
+        let categories = Self::getAIAllCategoriesEnForHost(
+            has_backend_image_recognition,
+            chat_model_has_direct_image,
+            has_backend_audio_recognition,
+            has_backend_video_recognition,
+            chat_model_has_direct_audio,
+            chat_model_has_direct_video,
+            saf_bookmark_names,
+            host_environment,
+        );
+        compose_tool_prompt(
+            prompt_hooks,
+            chat_id,
+            true,
+            categories,
+            tool_visibility,
+            hook_metadata,
+        )
+        .await
+    }
+
+    #[allow(non_snake_case)]
+    /// Propagates registered tool-policy errors before exposing any prompt to the model.
+    pub async fn generateToolsPromptCn(
+        prompt_hooks: &PromptHookRegistry,
+        chat_id: Option<String>,
+        has_backend_image_recognition: bool,
+        chat_model_has_direct_image: bool,
+        has_backend_audio_recognition: bool,
+        has_backend_video_recognition: bool,
+        chat_model_has_direct_audio: bool,
+        chat_model_has_direct_video: bool,
+        saf_bookmark_names: &[String],
+        tool_visibility: &HashMap<String, bool>,
+        hook_metadata: HashMap<String, Value>,
+    ) -> Result<String, String> {
+        Self::generateToolsPromptCnForHost(
+            prompt_hooks,
+            chat_id,
+            has_backend_image_recognition,
+            chat_model_has_direct_image,
+            has_backend_audio_recognition,
+            has_backend_video_recognition,
+            chat_model_has_direct_audio,
+            chat_model_has_direct_video,
+            saf_bookmark_names,
+            &HostEnvironmentDescriptor::android(),
+            tool_visibility,
+            hook_metadata,
+        )
+        .await
+    }
+
+    #[allow(non_snake_case)]
+    /// Propagates registered tool-policy errors before exposing any prompt to the model.
+    pub async fn generateToolsPromptCnForHost(
+        prompt_hooks: &PromptHookRegistry,
+        chat_id: Option<String>,
+        has_backend_image_recognition: bool,
+        chat_model_has_direct_image: bool,
+        has_backend_audio_recognition: bool,
+        has_backend_video_recognition: bool,
+        chat_model_has_direct_audio: bool,
+        chat_model_has_direct_video: bool,
+        saf_bookmark_names: &[String],
+        host_environment: &HostEnvironmentDescriptor,
+        tool_visibility: &HashMap<String, bool>,
+        hook_metadata: HashMap<String, Value>,
+    ) -> Result<String, String> {
+        let categories = Self::getAIAllCategoriesCnForHost(
+            has_backend_image_recognition,
+            chat_model_has_direct_image,
+            has_backend_audio_recognition,
+            has_backend_video_recognition,
+            chat_model_has_direct_audio,
+            chat_model_has_direct_video,
+            saf_bookmark_names,
+            host_environment,
+        );
+        compose_tool_prompt(
+            prompt_hooks,
+            chat_id,
+            false,
+            categories,
+            tool_visibility,
+            hook_metadata,
+        )
+        .await
+    }
+
+    #[allow(non_snake_case)]
+    pub fn applyHostEnvironmentToCategory(
+        mut category: SystemToolPromptCategory,
+        host_environment: &HostEnvironmentDescriptor,
+        use_english: bool,
+    ) -> SystemToolPromptCategory {
+        category.category_header = join_non_empty_lines(vec![
+            category.category_header,
+            hostPromptHeader(host_environment, use_english),
+        ]);
+        for tool in &mut category.tools {
+            applyHostEnvironmentToTool(tool, host_environment, use_english);
+        }
+        category
+    }
+}
+
+fn join_non_empty_lines(lines: Vec<String>) -> String {
+    lines
+        .into_iter()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[allow(non_snake_case)]
+fn hostPromptHeader(host_environment: &HostEnvironmentDescriptor, use_english: bool) -> String {
+    if use_english {
+        format!(
+            "Current file host: {} (`{}`). Use paths relative to `.` or a `nodeName:` prefix for another device.",
+            host_environment.displayName,
+            host_environment.id
+        )
+    } else {
+        format!(
+            "当前文件 Host：{}（`{}`）。路径相对 `.`，跨设备使用 `nodeName:` 前缀。",
+            host_environment.displayName,
+            host_environment.id
+        )
+    }
+}
+
+#[allow(non_snake_case)]
+fn applyHostEnvironmentToTool(
+    tool: &mut ToolPrompt,
+    host_environment: &HostEnvironmentDescriptor,
+    use_english: bool,
+) {
+    tool.parameters_structured.retain(|parameter| {
+        !matches!(
+            parameter.name.as_str(),
+            "environment" | "source_environment" | "dest_environment"
+        )
+    });
+
+    for parameter in &mut tool.parameters_structured {
+        match parameter.name.as_str() {
+            "path" | "source" | "destination" | "folder_path" => {
+                parameter.description = hostPathParameterDescription(host_environment, use_english);
+            }
+            _ => {}
+        }
+    }
+
+    if tool.name == "copy_file" {
+        tool.description = if use_english {
+            "Copy a file or directory through VFS paths.".to_string()
+        } else {
+            "通过 VFS 路径复制文件或目录。".to_string()
+        };
+    }
+}
+
+#[allow(non_snake_case)]
+fn hostPathParameterDescription(
+    _host_environment: &HostEnvironmentDescriptor,
+    use_english: bool,
+) -> String {
+    if use_english {
+        "Relative path from `.` or an absolute VFS path.".to_string()
+    } else {
+        "相对 `.` 的路径或 VFS 绝对路径。".to_string()
+    }
+}
+
+#[allow(non_snake_case)]
+fn applyToolVisibility(
+    categories: Vec<SystemToolPromptCategory>,
+    tool_visibility: &HashMap<String, bool>,
+) -> Vec<SystemToolPromptCategory> {
+    if tool_visibility.is_empty() {
+        return categories;
+    }
+    categories
+        .into_iter()
+        .filter_map(|mut category| {
+            category
+                .tools
+                .retain(|tool| tool_visibility.get(&tool.name).copied().unwrap_or(true));
+            if category.tools.is_empty() {
+                None
+            } else {
+                Some(category)
+            }
+        })
+        .collect()
+}
+
+/// Renders only the actual tools retained by registered prompt policy hooks.
+async fn compose_tool_prompt(
+    prompt_hooks: &PromptHookRegistry,
+    chat_id: Option<String>,
+    use_english: bool,
+    categories: Vec<SystemToolPromptCategory>,
+    tool_visibility: &HashMap<String, bool>,
+    hook_metadata: HashMap<String, Value>,
+) -> Result<String, String> {
+    let visible_categories = applyToolVisibility(categories, tool_visibility);
+    let available_tools = buildToolHookPayload(&visible_categories);
+    let mut metadata = HashMap::from([
+        ("toolVisibility".to_string(), json!(tool_visibility)),
+    ]);
+    metadata.extend(hook_metadata);
+
+    let build_context = prompt_hooks
+        .dispatchToolPromptComposeHooks(PromptHookContext {
+            stage: "build_tool_prompt".to_string(),
+            chat_id: chat_id.clone(),
+            function_type: None,
+            prompt_function_type: None,
+            use_english: Some(use_english),
+            raw_input: None,
+            processed_input: None,
+            chat_history: Vec::new(),
+            prepared_history: Vec::new(),
+            system_prompt: None,
+            tool_prompt: None,
+            model_parameters: Vec::new(),
+            available_tools,
+            metadata,
+        })
+        .await?;
+    let before_context = prompt_hooks
+        .dispatchToolPromptComposeHooks(PromptHookContext {
+            stage: "before_compose_tool_prompt".to_string(),
+            ..build_context
+        })
+        .await?;
+    let mut prompt = match &before_context.tool_prompt {
+        Some(prompt) => prompt.clone(),
+        None => renderToolPromptFromAvailableTools(&before_context.available_tools),
+    };
+    let filter_context = prompt_hooks
+        .dispatchToolPromptComposeHooks(PromptHookContext {
+            stage: "filter_tool_prompt_items".to_string(),
+            tool_prompt: Some(prompt),
+            ..before_context
+        })
+        .await?;
+    prompt = match &filter_context.tool_prompt {
+        Some(prompt) => prompt.clone(),
+        None => renderToolPromptFromAvailableTools(&filter_context.available_tools),
+    };
+    let after_context = prompt_hooks
+        .dispatchToolPromptComposeHooks(PromptHookContext {
+            stage: "after_compose_tool_prompt".to_string(),
+            tool_prompt: Some(prompt),
+            ..filter_context
+        })
+        .await?;
+    let after_available_tools = after_context.available_tools.clone();
+    Ok(match after_context.tool_prompt {
+        Some(prompt) => prompt,
+        None => renderToolPromptFromAvailableTools(&after_available_tools),
+    })
+}
+
+#[allow(non_snake_case)]
+fn buildToolHookPayload(categories: &[SystemToolPromptCategory]) -> Vec<HashMap<String, Value>> {
+    categories
+        .iter()
+        .flat_map(|category| {
+            category.tools.iter().map(move |tool| {
+                HashMap::from([
+                    ("categoryName".to_string(), json!(category.category_name)),
+                    (
+                        "categoryHeader".to_string(),
+                        json!(category.category_header),
+                    ),
+                    (
+                        "categoryFooter".to_string(),
+                        json!(category.category_footer),
+                    ),
+                    ("name".to_string(), json!(tool.name)),
+                    ("description".to_string(), json!(tool.description)),
+                    ("parameters".to_string(), json!(tool.parameters)),
+                    ("details".to_string(), json!(tool.details)),
+                    ("notes".to_string(), json!(tool.notes)),
+                    (
+                        "parametersStructured".to_string(),
+                        json!(tool.parameters_structured),
+                    ),
+                ])
+            })
+        })
+        .collect()
+}
+
+#[allow(non_snake_case)]
+fn renderToolPromptFromAvailableTools(available_tools: &[HashMap<String, Value>]) -> String {
+    if available_tools.is_empty() {
+        return String::new();
+    }
+    buildToolPromptCategories(available_tools)
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+#[allow(non_snake_case)]
+fn buildToolPromptCategories(
+    available_tools: &[HashMap<String, Value>],
+) -> Vec<SystemToolPromptCategory> {
+    let mut categories: Vec<SystemToolPromptCategory> = Vec::new();
+    for item in available_tools {
+        let category_name = string_field(item, "categoryName");
+        let tool_name = string_field(item, "name");
+        let description = string_field(item, "description");
+        let category_index = categories
+            .iter()
+            .position(|category| category.category_name == category_name);
+        let tool = ToolPrompt {
+            name: tool_name,
+            description,
+            parameters: string_field(item, "parameters"),
+            parameters_structured: parseToolParameterSchemas(item.get("parametersStructured")),
+            details: string_field(item, "details"),
+            notes: string_field(item, "notes"),
+        };
+        match category_index {
+            Some(index) => categories[index].tools.push(tool),
+            None => categories.push(SystemToolPromptCategory {
+                category_name,
+                category_header: string_field(item, "categoryHeader"),
+                tools: vec![tool],
+                category_footer: string_field(item, "categoryFooter"),
+            }),
+        }
+    }
+    categories
+}
+
+#[allow(non_snake_case)]
+fn parseToolParameterSchemas(value: Option<&Value>) -> Vec<ToolParameterSchema> {
+    match value {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| serde_json::from_value::<ToolParameterSchema>(item.clone()).ok())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn string_field(item: &HashMap<String, Value>, key: &str) -> String {
+    item.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn category(name: &str, tools: Vec<ToolPrompt>) -> SystemToolPromptCategory {
+    SystemToolPromptCategory {
+        category_name: name.to_string(),
+        category_header: String::new(),
+        tools,
+        category_footer: String::new(),
+    }
+}
+
+fn tool(name: &str, description: &str, parameters: Vec<ToolParameterSchema>) -> ToolPrompt {
+    ToolPrompt {
+        name: name.to_string(),
+        description: description.to_string(),
+        parameters: String::new(),
+        parameters_structured: parameters,
+        details: String::new(),
+        notes: String::new(),
+    }
+}
+
+fn param(
+    name: &str,
+    value_type: &str,
+    description: &str,
+    required: bool,
+    default: Option<&str>,
+) -> ToolParameterSchema {
+    ToolParameterSchema {
+        name: name.to_string(),
+        value_type: value_type.to_string(),
+        description: description.to_string(),
+        required,
+        default: default.map(ToOwned::to_owned),
+    }
+}
+
+fn basic_tools_en() -> SystemToolPromptCategory {
+    let default_wait_ms = PACKAGE_WAIT_MS.to_string();
+    category(
+        "Available tools",
+        vec![
+            tool(
+                "package_wait",
+                "Collect new output and results from an existing execution. Before waiting, complete any useful work that can proceed without the pending result. Call package_wait only when no such work remains and further progress requires that result. To collect several results concurrently, specify a distinct execution_id for each wait in the same response. Omitting the ID collects one pending result. current_time records when the receipt was returned.",
+                vec![
+                    param("execution_id", "string", "Execution ID returned by a package call", false, None),
+                    param("timeout_ms", "integer", &format!("Maximum wait in milliseconds (0 to {PACKAGE_WAIT_MAX_MS}, defaults to {PACKAGE_WAIT_MS}). Use 0 to read immediately, a small positive value for a brief check, or a longer budget when the next step requires completion. Returns early on completion."), false, Some(&default_wait_ms)),
+                ],
+            ),
+            tool(
+                "use_package",
+                "Activate a package for use in the current session.",
+                vec![param(
+                    "package_name",
+                    "string",
+                    "name of the package to activate",
+                    true,
+                    None,
+                )],
+            ),
+            tool(
+                "list_core_nodes",
+                "List the current device and every device in the current device space, including each device name, platform, model, ID, and current reachability. Every listed device name or ID is a valid switch_core target.",
+                vec![],
+            ),
+            tool(
+                "switch_core",
+                "Emit a target-device marker for another currently reachable device. The runtime prepares this chat's synced files on the target before moving execution after the turn; unavailable files abort the switch and preserve the current owner. External mounts remain on their source device. Fails when the target is not a reachable device-space member. Accepts a device name, a user name, a unique ID prefix, or the exact ID from list_core_nodes.",
+                vec![param(
+                    "node_id",
+                    "string",
+                    "target device: a name or exact ID from list_core_nodes, or a unique ID prefix",
+                    true,
+                    None,
+                )],
+            ),
+        ],
+    )
+}
+
+fn basic_tools_cn() -> SystemToolPromptCategory {
+    let default_wait_ms = PACKAGE_WAIT_MS.to_string();
+    category(
+        "可用工具",
+        vec![
+            tool(
+                "package_wait",
+                "领取已有执行的新增输出和结果。等待前先完成所有不依赖该结果、能推进当前任务的工作。只有这些工作都已做完，且继续推进必须用到该结果时，才调用 package_wait。需要同轮并发领取多个结果时，为每次等待指定不同的 execution_id。省略 ID 时领取一份待领取结果。current_time 记录回执返回时间。",
+                vec![
+                    param("execution_id", "string", "包调用返回的执行 ID", false, None),
+                    param("timeout_ms", "integer", &format!("等待上限为 0 至 {PACKAGE_WAIT_MAX_MS} 毫秒，省略时为 {PACKAGE_WAIT_MS}。0 表示立即读取，较小的正值用于短暂查看，下一步必须等到任务结束时可给更长预算。任务完成会提前返回。"), false, Some(&default_wait_ms)),
+                ],
+            ),
+            tool(
+                "use_package",
+                "在当前会话中激活包。",
+                vec![param("package_name", "string", "要激活的包名", true, None)],
+            ),
+            tool(
+                "list_core_nodes",
+                "列出当前设备和当前设备空间内的全部设备，包括每台设备的名称、平台、型号、ID 和当前是否可达。列表中的设备名称或 ID 均可作为 switch_core 的目标。",
+                vec![],
+            ),
+            tool(
+                "switch_core",
+                "为当前设备空间内另一台当前可达的设备输出目标标记；本轮结束后，运行时先为目标设备下载当前聊天的同步文件，确认落盘后再切换执行；文件不可用则中止切换，保留原设备。外部挂载仍在来源设备。目标不是可达的空间成员时会返回失败。接受设备名、用户名、唯一 ID 前缀或 list_core_nodes 返回的完整 ID。",
+                vec![param("node_id", "string", "目标设备：list_core_nodes 返回的设备名或完整 ID，或唯一 ID 前缀", true, None)],
+            ),
+        ],
+    )
+}
+
+fn file_system_tools_en() -> SystemToolPromptCategory {
+    category("File System Tools", vec![
+        tool("list_files", "List files in a directory.", vec![param("path", "string", "VFS directory path, e.g. \"/operitapp/workspaces/<workspace-id>\" or \"/virtual/android/sdcard/Download\"", true, None)]),
+        tool("read_file", "Read a file. Text output is limited to 2000 lines or 50 KiB, whichever comes first. Use offset/limit for a range; truncated results specify the next offset. Media handling is selected by the runtime.", vec![
+            param("path", "string", "VFS file path", true, None),
+            param("offset", "integer", "Starting line, 1-indexed. Defaults to 1.", false, Some("1")),
+            param("limit", "integer", "Maximum lines to read. Output is capped at 2000 lines or 50 KiB.", false, None),
+        ]),
+        tool("write_file", "Write content to a file. Creates the file if it does not exist; overwrites it by default, or appends when append=true.", vec![param("path", "string", "VFS file path", true, None), param("content", "string", "file content", true, None), param("append", "boolean", "append instead of overwriting", false, Some("false"))]),
+        tool("edit_file", "Edit an existing file by replacing one uniquely matched text region.", vec![param("path", "string", "VFS file path", true, None), param("old", "string", "the exact content to be matched; include enough context to identify one location", true, None), param("new", "string", "replacement text; an empty string deletes the matched text", true, None)]),
+        tool("delete_file", "Delete a file or directory.", vec![param("path", "string", "target VFS path", true, None), param("recursive", "boolean", "boolean", false, Some("false"))]),
+        tool("make_directory", "Create a directory.", vec![param("path", "string", "VFS directory path", true, None), param("create_parents", "boolean", "boolean", false, Some("false"))]),
+        tool("move_file", "Move or rename a file or directory.", vec![param("source", "string", "source VFS path", true, None), param("destination", "string", "destination VFS path", true, None)]),
+        tool("copy_file", "Copy a file or directory.", vec![param("source", "string", "source VFS path", true, None), param("destination", "string", "destination VFS path", true, None), param("recursive", "boolean", "copy directories recursively", false, Some("false"))]),
+        tool("file_info", "Get detailed file or directory information including type, size, permissions, owner, group, and last modified time.", vec![param("path", "string", "VFS file path", true, None)]),
+        tool("find_files", "Search for files matching a pattern.", vec![param("path", "string", "VFS search path", true, None), param("pattern", "string", "search pattern, e.g. \"*.jpg\"", true, None), param("max_depth", "integer", "optional, controls depth of subdirectory search, -1=unlimited", false, None), param("use_path_pattern", "boolean", "boolean", false, Some("false")), param("case_insensitive", "boolean", "boolean", false, Some("false"))]),
+        tool("grep_code", "Search code content matching a regex pattern in files. Returns matches with surrounding context lines.", vec![param("path", "string", "VFS search path", true, None), param("pattern", "string", "regex pattern", true, None), param("file_pattern", "string", "file filter", false, Some("\"*\"")), param("case_insensitive", "boolean", "boolean", false, Some("false")), param("context_lines", "integer", "lines of context before/after match", false, Some("3")), param("max_results", "integer", "max matches", false, Some("100"))]),
+        tool("download_file", "Download a file from the internet. Two modes: (1) Provide `url` + `destination`. (2) Provide `visit_key` + (`link_number` or `image_number`) + `destination` to download an item by index from a previous `visit_web` result.", vec![param("url", "string", "optional, file URL. If omitted, use visit_key + link_number/image_number to download from a previous visit_web result", false, None), param("visit_key", "string", "optional, visitKey from a previous visit_web result", false, None), param("link_number", "integer", "optional, 1-based link index from Results (use with visit_key)", false, None), param("image_number", "integer", "optional, 1-based image index from Images (use with visit_key)", false, None), param("destination", "string", "destination VFS path", true, None), param("headers", "string", "optional HTTP headers as JSON object string, e.g. {\"Referer\":\"...\"}", false, None)]),
+    ])
+}
+
+fn file_system_tools_cn() -> SystemToolPromptCategory {
+    category("文件系统工具", vec![
+        tool("list_files", "列出目录中的文件。", vec![param("path", "string", "VFS 目录路径，例如 \"/operitapp/workspaces/<workspace-id>\" 或 \"/virtual/android/sdcard/Download\"", true, None)]),
+        tool("read_file", "读取文件。文本输出最多 2000 行或 50 KiB，先达到哪个就截断。通过 offset/limit 读取分段，截断结果会给出下一次 offset。媒体处理方式由运行时决定。", vec![
+            param("path", "string", "VFS 文件路径", true, None),
+            param("offset", "integer", "起始行号，从 1 开始；默认 1。", false, Some("1")),
+            param("limit", "integer", "最多读取的行数；输出上限为 2000 行或 50 KiB。", false, None),
+        ]),
+        tool("write_file", "写入文件内容。文件不存在则创建；默认全量覆写，append=true 时追加内容。", vec![param("path", "string", "VFS 文件路径", true, None), param("content", "string", "文件内容", true, None), param("append", "boolean", "追加内容而非覆写", false, Some("false"))]),
+        tool("edit_file", "精准编辑已存在文件，将唯一匹配的原始内容替换为新内容。", vec![param("path", "string", "VFS 文件路径", true, None), param("old", "string", "用于精确匹配的原始内容，需包含足够上下文以唯一定位", true, None), param("new", "string", "替换后的内容；空字符串表示删除匹配内容", true, None)]),
+        tool("delete_file", "删除文件或目录。", vec![param("path", "string", "目标 VFS 路径", true, None), param("recursive", "boolean", "布尔值", false, Some("false"))]),
+        tool("make_directory", "创建目录。", vec![param("path", "string", "VFS 目录路径", true, None), param("create_parents", "boolean", "布尔值", false, Some("false"))]),
+        tool("move_file", "移动或重命名文件或目录。", vec![param("source", "string", "源 VFS 路径", true, None), param("destination", "string", "目标 VFS 路径", true, None)]),
+        tool("copy_file", "复制文件或目录。", vec![param("source", "string", "源 VFS 路径", true, None), param("destination", "string", "目标 VFS 路径", true, None), param("recursive", "boolean", "是否递归复制目录", false, Some("false"))]),
+        tool("file_info", "获取文件或目录的详细信息，包括类型、大小、权限、所有者、所属组和最后修改时间。", vec![param("path", "string", "VFS 文件路径", true, None)]),
+        tool("find_files", "搜索匹配模式的文件。", vec![param("path", "string", "VFS 搜索路径", true, None), param("pattern", "string", "搜索模式，例如\"*.jpg\"", true, None), param("max_depth", "integer", "可选，控制子目录搜索深度，-1=无限", false, None), param("use_path_pattern", "boolean", "布尔值", false, Some("false")), param("case_insensitive", "boolean", "布尔值", false, Some("false"))]),
+        tool("grep_code", "在文件中搜索匹配正则表达式的代码内容，返回带上下文的匹配结果。", vec![param("path", "string", "VFS 搜索路径", true, None), param("pattern", "string", "正则表达式模式", true, None), param("file_pattern", "string", "文件过滤", false, Some("\"*\"")), param("case_insensitive", "boolean", "布尔值", false, Some("false")), param("context_lines", "integer", "匹配行前后的上下文行数", false, Some("3")), param("max_results", "integer", "最大匹配数", false, Some("100"))]),
+        tool("download_file", "从互联网下载文件。有两种用法：1）提供 `url` + `destination` 直接下载。2）提供 `visit_key` +（`link_number` 或 `image_number`）+ `destination`，从上一次 `visit_web` 的 Results/Images 编号中按序号下载。", vec![param("url", "string", "可选, 文件URL。不传时可使用 visit_key + link_number/image_number 从上一次 visit_web 结果按编号下载", false, None), param("visit_key", "string", "可选, 上一次 visit_web 返回的 visitKey", false, None), param("link_number", "integer", "可选, 整数, Results 中的链接编号（从1开始，需要配合 visit_key）", false, None), param("image_number", "integer", "可选, 整数, Images 中的图片编号（从1开始，需要配合 visit_key）", false, None), param("destination", "string", "保存到的 VFS 路径", true, None), param("headers", "string", "可选：HTTP请求头，JSON对象字符串，例如{\"Referer\":\"...\"}", false, None)]),
+    ])
+}
+
+fn http_tools_en() -> SystemToolPromptCategory {
+    category("HTTP Tools", vec![tool("visit_web", "Visit a webpage and extract information (including optional image links). Two modes: (1) Provide `url` to visit a new page. (2) Follow a link from a previous visit by providing `visit_key` + `link_number`. The returned text often includes a `Results:` section like `[1] ...`, `[2] ...` - those bracketed numbers are 1-based indices. Use that exact number as `link_number` (range: 1..links.length). If you need images, set `include_image_links=true` and the tool will return an `Images:` section with 1-based indices. IMPORTANT: do NOT use `link_number` to download images; instead use `download_file` with `visit_key` + `image_number`. IMPORTANT: this tool is for webpage browsing/extraction, not a replacement for raw HTTP GET/POST requests; if you use it where you actually need API responses or precise response bodies, it may return empty or incomplete content. NOTE: this tool is browsing-only/read-only and does not perform interactive actions such as login, click, fill, submit, or workflow automation.", vec![param("url", "string", "optional, webpage URL", false, None), param("visit_key", "string", "optional, string, the visitKey from a previous visit_web result", false, None), param("link_number", "integer", "optional, int, 1-based index of the link to follow (matches the `[n]` in Results; range 1..links.length)", false, None), param("include_image_links", "boolean", "optional, boolean, when true include extracted image links in the result (imageLinks)", false, None), param("headers", "string", "optional HTTP headers as JSON object string, e.g. {\"Referer\":\"...\"}", false, None), param("user_agent_preset", "string", "optional, quick select user agent: desktop/android", false, None), param("user_agent", "string", "optional, full custom user agent override", false, None)])])
+}
+
+fn http_tools_cn() -> SystemToolPromptCategory {
+    category("HTTP工具", vec![tool("visit_web", "访问网页并提取信息（可选包含图片链接）。有两种用法：1）提供 `url` 访问新页面。2）提供上一次 visit_web 返回的 `visit_key` + `link_number`，用来继续访问结果里的某个链接。返回文本通常会包含 `Results:` 段落，形如 `[1] ...`、`[2] ...` -- 中括号里的数字是从 1 开始的编号，请把该编号原样作为 `link_number`（范围：1..links.length），不要按 0 起始。若需要图片，请设置 `include_image_links=true`，工具会额外返回 `Images:` 段落以及从 1 开始的图片编号。重要：下载图片不要用 `link_number` 乱点页面链接；请使用 `download_file` 的 `visit_key` + `image_number` 按图片编号下载。重要：这个工具用于网页浏览/提取，不能替代原始 HTTP GET/POST 请求；如果你实际需要的是接口返回体或精确响应内容，用它时可能会得到空结果或不完整内容。注意：该工具仅支持浏览/读取操作，不执行登录、点击、填写、提交等交互自动化。", vec![param("url", "string", "可选, 网页URL", false, None), param("visit_key", "string", "可选, 字符串, 上一次 visit_web 返回的 visitKey", false, None), param("link_number", "integer", "可选, 整数, 要继续访问的链接编号（从1开始，对应 Results 里的 `[n]`；范围 1..links.length）", false, None), param("include_image_links", "boolean", "可选, boolean, 为 true 时在结果中额外包含提取到的图片链接列表（imageLinks）", false, None), param("headers", "string", "可选：HTTP请求头，JSON对象字符串，例如{\"Referer\":\"...\"}", false, None), param("user_agent_preset", "string", "可选：UA预设，快速选择：desktop/android", false, None), param("user_agent", "string", "可选：完整自定义UA（优先级高于预设）", false, None)])])
+}

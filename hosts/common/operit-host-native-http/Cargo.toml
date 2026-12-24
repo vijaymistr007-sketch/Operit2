@@ -1,0 +1,46 @@
+[package]
+name = "operit-host-native-http"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# tls-profiles builds the BoringSSL client that presents another program's TLS fingerprint
+# (bindgen needs libclang; BoringSSL needs cmake, Perl and, on x86_64 Windows, NASM).
+[features]
+tls-profiles = ["dep:boring", "dep:boring-sys", "dep:foreign-types", "dep:tokio-boring", "dep:rustls-native-certs", "hyper/client"]
+web-visit = ["dep:encoding_rs", "dep:html2text", "dep:mime", "dep:scraper", "reqwest/gzip", "reqwest/brotli", "reqwest/deflate"]
+
+[dependencies]
+boring = { version = "5", optional = true }
+boring-sys = { version = "5", optional = true }
+foreign-types = { version = "0.5", optional = true }
+tokio-boring = { version = "5", optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
+encoding_rs = { version = "0.8", optional = true }
+html2text = { version = "0.17", optional = true }
+mime = { version = "0.3", optional = true }
+scraper = { version = "0.24", optional = true }
+async-trait = "0.1"
+axum = { version = "0.7", features = ["ws"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
+tower = "0.5"
+futures-util = "0.3"
+operit-host-native-scheduler = { path = "../operit-host-native-scheduler", default-features = false }
+operit-host-api = { path = "../../../core/crates/foundation/host-api" }
+# HTTP/2 must be explicit because reqwest's default features are disabled.
+reqwest = { version = "0.12", default-features = false, features = ["http2", "multipart", "rustls-tls", "stream"] }
+# Match reqwest's bundled trust roots; iOS has no Unix CA certificate store.
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+
+[dev-dependencies]
+flate2 = "1"
+rcgen = "0.13"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
+glob = "0.3"

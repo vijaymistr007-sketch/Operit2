@@ -1,0 +1,7 @@
+# Build-owned runtime inputs and outputs; keep scripts and version locks tracked.
+/build/
+/downloads/
+/rootfs/
+/reports/
+/.staging/
+/**/downloads/

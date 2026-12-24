@@ -1,0 +1,32 @@
+# AndroidRuntimeHost methods are resolved by Rust through JNI GetMethodID.
+# Their Java names and descriptors are an ABI shared with the native bridge.
+-keepclassmembers class app.operit.AndroidRuntimeHost {
+    public *** *(...);
+}
+
+# OperitRuntimeNative methods are exported by liboperit_flutter_bridge with exact JNI symbol names.
+-keep class app.operit.OperitRuntimeNative {
+    *;
+}
+-keep class app.operit.AndroidDocumentFileSystem { native <methods>; }
+-keep class app.operit.PeerDocuments { native <methods>; }
+
+# Shizuku's direct process API launches this standalone terminal entry point by name.
+-keep class app.operit.AndroidTerminalProcess {
+    *;
+}
+
+# Root launches the managed rootfs entry point by its exact JVM name.
+-keep class app.operit.AndroidTerminalStorage {
+    *;
+}
+
+# Root launches the chroot identity boundary by its exact JVM and JNI names.
+-keep class app.operit.AndroidChrootProcess {
+    *;
+}
+
+# Sherpa ONNX JNI resolves binding classes, constructors, fields, and methods by exact JVM names.
+-keep class com.k2fsa.sherpa.onnx.** {
+    *;
+}

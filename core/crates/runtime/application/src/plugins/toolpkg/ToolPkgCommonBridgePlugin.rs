@@ -1,0 +1,55 @@
+use std::sync::Arc;
+
+use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
+
+use super::ToolPkgAppLifecycleHookBridge::ToolPkgAppLifecycleHookBridge;
+use super::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
+use super::ToolPkgHostEventHookBridge::ToolPkgHostEventHookBridge;
+use super::ToolPkgManifestExtensionBridge::ToolPkgManifestExtensionBridge;
+use crate::plugins::PluginRegistry::OperitPlugin;
+
+/// Owns bridge entry points and the single listener for active package registrations.
+pub struct ToolPkgCommonBridgePlugin {
+    runtime: ToolPkgBridgeRuntime,
+}
+
+impl ToolPkgCommonBridgePlugin {
+    /// Creates the common ToolPkg bridge plugin for one runtime.
+    pub fn new(runtime: ToolPkgBridgeRuntime) -> Self {
+        Self { runtime }
+    }
+}
+
+impl OperitPlugin for ToolPkgCommonBridgePlugin {
+    /// Returns the identity of the shared ToolPkg bridge plugin.
+    fn id(&self) -> &str {
+        "builtin.toolpkg.common-bridge"
+    }
+
+    /// Registers bridge entry points before subscribing to the active package catalog.
+    ///
+    /// Only the app lifecycle, manifest extension, tool permission, and host event families
+    /// remain in this legacy pass; every chat-facing family is bound per application runtime
+    /// through `bindApplicationChatHookBridges`, so a second runtime in the same process
+    /// dispatches only its own committed catalog.
+    fn register(&self) {
+        super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::register(self.runtime.clone());
+        let manager = self.runtime.package_manager();
+        let runtime = self.runtime.clone();
+        manager.addToolPkgRuntimeChangeListener(Arc::new(move |activeContainers| {
+            syncToolPkgRegistrations(&runtime, &activeContainers);
+        }));
+    }
+}
+
+/// Applies one committed catalog to every legacy bridge without copying its runtime models.
+#[allow(non_snake_case)]
+fn syncToolPkgRegistrations(
+    runtime: &ToolPkgBridgeRuntime,
+    activeContainers: &[ToolPkgContainerRuntime],
+) {
+    ToolPkgAppLifecycleHookBridge::syncAndReplayToolPkgRegistrations(runtime, activeContainers);
+    ToolPkgManifestExtensionBridge::syncAndDispatch(runtime, activeContainers);
+    super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::sync(runtime, activeContainers);
+    ToolPkgHostEventHookBridge::syncToolPkgRegistrations(runtime, activeContainers);
+}

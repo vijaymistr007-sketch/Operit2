@@ -1,0 +1,37 @@
+{
+  "compilerOptions": {
+    "target": "es2020",
+    "module": "commonjs",
+    "lib": [
+      "es2020"
+    ],
+    "outDir": "../../.out/buildin",
+    "rootDir": ".",
+    "declaration": false,
+    "strict": false,
+    "noImplicitAny": false,
+    "strictNullChecks": true,
+    "noImplicitThis": true,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "noImplicitReturns": true,
+    "allowSyntheticDefaultImports": true,
+    "esModuleInterop": true,
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "typeRoots": [
+      "../../types/v200",
+      "../../node_modules/@types"
+    ]
+  },
+  "include": [
+    "*.ts",
+    "*.d.ts",
+    "../../types/v200/**/*.d.ts"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
+}

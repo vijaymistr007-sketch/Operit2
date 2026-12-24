@@ -1,0 +1,73 @@
+[package]
+name = "operit-runtime"
+version = "2.0.0-rc.2"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["javascript"]
+embedded-plugin-assets = []
+javascript = ["dep:operit-js-bridge", "operit-tools/javascript"]
+
+[dependencies]
+arc-swap = "1.9.5"
+operit-vfs = { version = "0.1.0", path = "../../foundation/vfs" }
+operit-edge-contract = { path = "../../../../edge/sdk/contract" }
+async-trait.workspace = true
+aes = "0.8"
+base64.workspace = true
+chrono.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+futures-util.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+heic-rs = { version = "0.1.4", default-features = false }
+json5.workspace = true
+md-5 = "0.10"
+operit-host-api = { path = "../../foundation/host-api" }
+operit-route-macros = { path = "../../node/route-macros" }
+operit-rslink-runtime = { path = "../../rslink/runtime" }
+operit-link = { path = "../../foundation/link" }
+operit-js-bridge = { path = "../../plugin/javascript-bridge", optional = true }
+operit-local-models = { path = "../../provider/local-model" }
+operit-model = { path = "../../foundation/model" }
+operit-plugin-sdk = { path = "../../plugin/sdk" }
+operit-providers = { path = "../../provider/services" }
+operit-store = { path = "../../persistence/store" }
+operit-data-rescue = { path = "../../persistence/rescue" }
+operit-plugin-theme = { path = "../../plugin/theme" }
+operit-tools = { path = "../../tool/services", default-features = false }
+operit-util = { path = "../../foundation/util" }
+reqwest.workspace = true
+regex.workspace = true
+regex-automata.workspace = true
+regex-syntax.workspace = true
+roxmltree = "0.21"
+rmp-serde = "1"
+serde.workspace = true
+serde_bytes = "0.11"
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "macros"] }
+url = "2"
+uuid.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true
+operit-host-native-storage = { path = "../../../../hosts/common/operit-host-native-storage" }
+operit-host-native-scheduler = { path = "../../../../hosts/common/operit-host-native-scheduler" }
+operit-host-native-filesystem = { path = "../../../../hosts/common/operit-host-native-filesystem" }
+
+[build-dependencies]
+sha2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+js-sys = "0.3"
+uuid = { workspace = true, features = ["js"] }
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["Window", "XmlHttpRequest"] }

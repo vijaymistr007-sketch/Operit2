@@ -1,0 +1,872 @@
+//! Internal chunked file-transfer endpoints for cross-node copies.
+//!
+//! These string-named tools are transport plumbing, never model-facing: the
+//! orchestrating device streams a source file through `__fs_read_chunk` or
+//! pushes chunks with `__fs_transfer_chunk`, and the receiving device keeps
+//! per-transfer sessions that finalize into the destination only after the
+//! byte size and SHA-256 both match.
+
+use std::collections::HashMap;
+use operit_vfs::VisualFileSystem::VisualFileSystem;
+use std::sync::{Mutex, OnceLock};
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use sha2::{Digest, Sha256};
+
+use operit_plugin_sdk::javascript::{
+    JsDeviceToolAction, JsDeviceToolCall, JsToolCallRequest, JsToolCallResultData,
+};
+use operit_tools::ConversationMarkupManager::ToolResult;
+use operit_tools::ToolExecutionManager::{
+    AITool, ToolAccessSpec, ToolBoundary, ToolEffect, ToolInvocationContext, ToolInvocationFuture,
+    ToolParameter, ToolValidationResult,
+};
+use crate::tools::ToolResultDataClasses::{JsonResultData, StringResultData, ToolResultData};
+
+use crate::files::RemoteFileGateway::toolRuntimeFileGateway;
+use crate::tools::defaultTool::standard::StandardFileSystemTools::StandardFileSystemTools;
+
+/// Chunk payload cap; base64 encoding stays far below the peer message limit.
+pub const TRANSFER_CHUNK_BYTES: usize = 512 * 1024;
+const SESSION_TIMEOUT_MS: i64 = 10 * 60 * 1000;
+
+pub const FS_TRANSFER_BEGIN_TOOL: &str = "__fs_transfer_begin";
+pub const FS_TRANSFER_CHUNK_TOOL: &str = "__fs_transfer_chunk";
+pub const FS_TRANSFER_COMMIT_TOOL: &str = "__fs_transfer_commit";
+pub const FS_READ_CHUNK_TOOL: &str = "__fs_read_chunk";
+pub const FS_PUSH_FILE_TOOL: &str = "__fs_push_file";
+
+struct TransferSession {
+    _staging: operit_vfs::FileCache::PendingFile,
+    filesystem: VisualFileSystem,
+    tempPath: String,
+    destinationPath: String,
+    expectedSize: i64,
+    received: i64,
+    hasher: Sha256,
+    createdMs: i64,
+}
+
+fn sessions() -> &'static Mutex<HashMap<String, TransferSession>> {
+    static SESSIONS: OnceLock<Mutex<HashMap<String, TransferSession>>> = OnceLock::new();
+    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn nowMs() -> i64 {
+    operit_host_api::TimeUtils::currentTimeMillis()
+}
+
+fn takeSession(transferId: &str) -> Result<TransferSession, String> {
+    sessions()
+        .lock()
+        .expect("transfer sessions mutex poisoned")
+        .remove(transferId)
+        .ok_or_else(|| format!("Unknown or finished transfer session: {transferId}"))
+}
+
+fn restoreSession(session: TransferSession) {
+    let transferId = session.tempPath.rsplit('/').next().expect("validated transfer path")
+        .trim_start_matches("operit-part-").to_string();
+    sessions()
+        .lock()
+        .expect("transfer sessions mutex poisoned")
+        .insert(transferId, session);
+}
+
+fn parameterValue(tool: &AITool, name: &str) -> String {
+    tool.parameters
+        .iter()
+        .find(|parameter| parameter.name == name)
+        .map(|parameter| parameter.value.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn requiredNumber(tool: &AITool, name: &str) -> Result<i64, String> {
+    parameterValue(tool, name)
+        .parse::<i64>()
+        .map_err(|_| format!("{name} must be an integer"))
+}
+
+fn jsonResult(value: serde_json::Value) -> ToolResultData {
+    ToolResultData::JsonResultData(JsonResultData { value })
+}
+
+fn toolError(tool: &AITool, message: String) -> ToolResult {
+    ToolResult {
+        toolName: tool.name.clone(),
+        success: false,
+        result: ToolResultData::StringResultData(StringResultData { value: String::new() }),
+        error: Some(message),
+    }
+}
+
+fn toolData(tool: &AITool, data: ToolResultData) -> ToolResult {
+    ToolResult {
+        toolName: tool.name.clone(),
+        success: true,
+        result: data,
+        error: None,
+    }
+}
+
+/// The concrete transfer endpoints served by one device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileTransferOperation {
+    Begin,
+    Chunk,
+    Commit,
+    ReadChunk,
+    PushFile,
+}
+
+/// Executes one internal transfer endpoint against the local VFS.
+pub struct FileTransferExecutor {
+    pub tools: StandardFileSystemTools,
+    pub operation: FileTransferOperation,
+}
+
+impl operit_tools::ToolExecutionManager::AsyncToolExecutor for FileTransferExecutor {
+    fn validateParameters(&self, tool: &AITool) -> ToolValidationResult {
+        let required: &[&str] = match self.operation {
+            FileTransferOperation::Begin => &["destination_path", "expected_size"],
+            FileTransferOperation::Chunk => &["transfer_id", "offset", "content_base64"],
+            FileTransferOperation::Commit => &["transfer_id", "expected_sha256"],
+            FileTransferOperation::ReadChunk => &["source_path", "offset", "length"],
+            FileTransferOperation::PushFile => {
+                &["target_node_id", "source_path", "destination_path"]
+            }
+        };
+        for name in required {
+            let present = tool
+                .parameters
+                .iter()
+                .any(|parameter| parameter.name == *name && !parameter.value.trim().is_empty());
+            if !present {
+                return ToolValidationResult {
+                    valid: false,
+                    errorMessage: format!("{name} parameter is required"),
+                };
+            }
+        }
+        ToolValidationResult { valid: true, errorMessage: String::new() }
+    }
+
+    fn accessSpec(&self, _tool: &AITool) -> Result<ToolAccessSpec, String> {
+        Ok(ToolAccessSpec {
+            effect: match self.operation {
+                FileTransferOperation::ReadChunk => ToolEffect::READ,
+                _ => ToolEffect::WRITE,
+            },
+            boundary: ToolBoundary::None,
+        })
+    }
+
+    /// Executes an independent request through the owning resource services.
+    fn invokeAndStreamAsync<'a>(
+        &'a self,
+        tool: &'a AITool,
+        _context: &'a ToolInvocationContext,
+    ) -> ToolInvocationFuture<'a> {
+        Box::pin(async move {
+            let result = match self.operation {
+                FileTransferOperation::Begin => self.tools.fsTransferBegin(tool),
+                FileTransferOperation::Chunk => self.tools.fsTransferChunk(tool),
+                FileTransferOperation::Commit => self.tools.fsTransferCommit(tool),
+                FileTransferOperation::ReadChunk => self.tools.fsReadChunk(tool),
+                FileTransferOperation::PushFile => self.tools.fsPushFileAsync(tool).await,
+            };
+            vec![result]
+        })
+    }
+}
+
+impl StandardFileSystemTools {
+    /// Drops timed-out sessions (and their partial files) before a new begin.
+    fn evictExpiredSessions(&self) {
+        let cutoff = nowMs() - SESSION_TIMEOUT_MS;
+        let expired: Vec<_> = sessions().lock().expect("transfer sessions mutex poisoned")
+            .extract_if(|_, session| session.createdMs < cutoff).map(|(_, session)| session).collect();
+        for session in expired {
+            drop(session.filesystem.deleteFile(&session.tempPath, false));
+        }
+    }
+
+    /// Opens a receive session and returns its transfer id.
+    #[allow(non_snake_case)]
+    pub fn fsTransferBegin(&self, tool: &AITool) -> ToolResult {
+        self.evictExpiredSessions();
+        let destinationPath = parameterValue(tool, "destination_path");
+        let expectedSize = match requiredNumber(tool, "expected_size") {
+            Ok(value) => value,
+            Err(error) => return toolError(tool, error),
+        };
+        if expectedSize < 0 {
+            return toolError(tool, "expected_size must not be negative".to_string());
+        }
+        let vfs = self.transferVfs();
+        let destination = match vfs.file(&destinationPath) {
+            Ok(file) => file,
+            Err(error) => return toolError(tool, format!("Invalid destination: {error}")),
+        };
+        let destinationPath = operit_host_api::FileTarget::vfsPath(&destination).to_owned();
+        let Some((parent, _)) = destinationPath.rsplit_once('/') else {
+            return toolError(tool, "Invalid destination parent".into());
+        };
+        if parent.is_empty() {
+            return toolError(tool, "Invalid destination parent".into());
+        }
+        if let Err(error) = vfs.makeDirectory(parent, true) {
+            return toolError(tool, format!("Cannot create destination directory: {error}"));
+        }
+        let transferId = uuid::Uuid::new_v4().to_string();
+        let tempPath = format!("{parent}/operit-part-{transferId}");
+        let staging = match vfs.stageCacheFile(&tempPath) {
+            Ok(guard) => guard,
+            Err(error) => return toolError(tool, error),
+        };
+        if let Err(error) = vfs.writeFileBytes(&tempPath, &[]) {
+            return toolError(tool, format!("Cannot create transfer temp file: {error}"));
+        }
+        sessions().lock().expect("transfer sessions mutex poisoned").insert(
+            transferId.clone(),
+            TransferSession {
+                _staging: staging,
+                filesystem: vfs,
+                tempPath,
+                destinationPath: destinationPath.clone(),
+                expectedSize,
+                received: 0,
+                hasher: Sha256::new(),
+                createdMs: nowMs(),
+            },
+        );
+        toolData(
+            tool,
+            jsonResult(serde_json::json!({
+                "transferId": transferId,
+                "destination": destinationPath,
+            })),
+        )
+    }
+
+    /// Appends one ordered chunk to an open receive session.
+    #[allow(non_snake_case)]
+    pub fn fsTransferChunk(&self, tool: &AITool) -> ToolResult {
+        let transferId = parameterValue(tool, "transfer_id");
+        let offset = match requiredNumber(tool, "offset") {
+            Ok(value) => value,
+            Err(error) => return toolError(tool, error),
+        };
+        let contentBase64 = parameterValue(tool, "content_base64");
+        let bytes = match STANDARD.decode(contentBase64.as_bytes()) {
+            Ok(bytes) => bytes,
+            Err(error) => return toolError(tool, format!("Invalid chunk base64: {error}")),
+        };
+        let mut session = match takeSession(&transferId) {
+            Ok(session) => session,
+            Err(error) => return toolError(tool, error),
+        };
+        if offset != session.received {
+            let expected = session.received;
+            restoreSession(session);
+            return toolError(
+                tool,
+                format!("Chunk offset {offset} does not match the expected offset {expected}"),
+            );
+        }
+        if session.received + bytes.len() as i64 > session.expectedSize {
+            let received = session.received;
+            let expected = session.expectedSize;
+            restoreSession(session);
+            return toolError(
+                tool,
+                format!(
+                    "Chunk exceeds the declared size: received {received} + {} > expected {expected}",
+                    bytes.len()
+                ),
+            );
+        }
+        let append = session.filesystem.appendFileBytes(&session.tempPath, &bytes);
+        if let Err(error) = append {
+            restoreSession(session);
+            return toolError(tool, format!("Cannot append chunk: {error}"));
+        }
+        session.hasher.update(&bytes);
+        session.received += bytes.len() as i64;
+        let written = session.received;
+        restoreSession(session);
+        toolData(tool, jsonResult(serde_json::json!({ "written": written })))
+    }
+
+    /// Verifies size and SHA-256, then publishes the destination file.
+    #[allow(non_snake_case)]
+    pub fn fsTransferCommit(&self, tool: &AITool) -> ToolResult {
+        let transferId = parameterValue(tool, "transfer_id");
+        let expectedSha256 = parameterValue(tool, "expected_sha256").to_ascii_lowercase();
+        let session = match takeSession(&transferId) {
+            Ok(session) => session,
+            Err(error) => return toolError(tool, error),
+        };
+        if session.received != session.expectedSize {
+            let (received, expected) = (session.received, session.expectedSize);
+            let _ = session.filesystem.deleteFile(&session.tempPath, false);
+            return toolError(
+                tool,
+                format!("Transfer incomplete: received {received} of {expected} bytes"),
+            );
+        }
+        let actualSha256 = format!("{:x}", session.hasher.clone().finalize());
+        if actualSha256 != expectedSha256 {
+            let _ = session.filesystem.deleteFile(&session.tempPath, false);
+            return toolError(
+                tool,
+                format!("SHA-256 mismatch: expected {expectedSha256}, received {actualSha256}"),
+            );
+        }
+        if let Err(error) = session.filesystem.moveFile(&session.tempPath, &session.destinationPath)
+        {
+            restoreSession(session);
+            return toolError(tool, format!("Cannot publish destination: {error}"));
+        }
+        let size = session.received;
+        let destination = session.destinationPath.clone();
+        toolData(
+            tool,
+            jsonResult(
+                serde_json::json!({ "path": destination, "size": size, "sha256": actualSha256 }),
+            ),
+        )
+    }
+
+    /// Reads one bounded slice of a local file for pull-based transfers.
+    #[allow(non_snake_case)]
+    pub fn fsReadChunk(&self, tool: &AITool) -> ToolResult {
+        let sourcePath = parameterValue(tool, "source_path");
+        let offset = match requiredNumber(tool, "offset") {
+            Ok(value) => value,
+            Err(error) => return toolError(tool, error),
+        };
+        let length = match requiredNumber(tool, "length") {
+            Ok(value) => value,
+            Err(error) => return toolError(tool, error),
+        };
+        match self.readLocalChunk(&sourcePath, offset, length) {
+            Ok((totalSize, bytes)) => toolData(tool, jsonResult(serde_json::json!({
+                "contentBase64": STANDARD.encode(&bytes),
+                "totalSize": totalSize,
+                "eof": offset + bytes.len() as i64 >= totalSize,
+            }))),
+            Err(error) => toolError(tool, error),
+        }
+    }
+
+    /// Keeps local playback in raw bytes and enforces the same bounds as peer reads.
+    pub(crate) fn readLocalChunk(&self, path: &str, offset: i64, length: i64) -> Result<(i64, Vec<u8>), String> {
+        if offset < 0 || !(1..=TRANSFER_CHUNK_BYTES as i64).contains(&length) {
+            return Err(format!("offset/length out of range: offset={offset}, length={length}"));
+        }
+        let vfs = self.transferVfs();
+        let info = vfs.fileInfo(path)?;
+        if !info.exists || info.fileType == "directory" || info.size < 0 {
+            return Err(format!("Source is not a file: {path}"));
+        }
+        if offset >= info.size {
+            return Ok((info.size, Vec::new()));
+        }
+        let length = length.min(info.size - offset) as usize;
+        let bytes = vfs.readFileBytesRange(path, offset as u64, length)
+            .map_err(|error| format!("Cannot read source: {error}"))?;
+        if bytes.is_empty() || bytes.len() > length {
+            return Err("Unexpected file range length".into());
+        }
+        Ok((info.size, bytes))
+    }
+
+    /// Requests one bounded range over the existing peer transfer protocol.
+    pub(crate) async fn readRemoteChunk(&self, node: &str, path: &str, offset: i64, length: i64)
+        -> Result<(i64, Vec<u8>), String> {
+        if offset < 0 || !(1..=TRANSFER_CHUNK_BYTES as i64).contains(&length) {
+            return Err(format!("offset/length out of range: offset={offset}, length={length}"));
+        }
+        let reply = self.executeInternalTool(node, FS_READ_CHUNK_TOOL, serde_json::json!({
+            "source_path": path,
+            "offset": offset.to_string(),
+            "length": length.to_string(),
+        })).await?;
+        let total = reply["totalSize"].as_i64().filter(|size| *size >= 0)
+            .ok_or("Source device returned no total size")?;
+        let encoded = reply["contentBase64"].as_str().ok_or("Source device returned no chunk content")?;
+        let limit = length.min((total - offset).max(0)) as usize;
+        if encoded.len() > limit.div_ceil(3) * 4 {
+            return Err("Source device exceeded the requested range".into());
+        }
+        let bytes = STANDARD.decode(encoded)
+            .map_err(|error| format!("Source device sent invalid base64: {error}"))?;
+        if bytes.len() > limit || (bytes.is_empty() && limit > 0) {
+            return Err("Unexpected remote file range length".into());
+        }
+        Ok((total, bytes))
+    }
+
+    /// Push orchestrator, runs on the SOURCE device: streams the local source
+    /// file to the target device chunk by chunk, then commits with SHA-256.
+    #[allow(non_snake_case)]
+    pub async fn fsPushFileAsync(&self, tool: &AITool) -> ToolResult {
+        let targetNodeId = parameterValue(tool, "target_node_id");
+        let sourcePath = parameterValue(tool, "source_path");
+        let destinationPath = parameterValue(tool, "destination_path");
+        let vfs = self.transferVfs();
+        let sourceInfo = match vfs.fileInfo(&sourcePath) {
+            Ok(info) if info.exists && info.fileType != "directory" => info,
+            Ok(_) => return toolError(tool, format!("Source is not a file: {sourcePath}")),
+            Err(error) => return toolError(tool, error),
+        };
+        let beginReply = match self
+            .executeInternalTool(
+                &targetNodeId,
+                FS_TRANSFER_BEGIN_TOOL,
+                serde_json::json!({
+                    "destination_path": destinationPath,
+                    "expected_size": sourceInfo.size.to_string(),
+                }),
+            )
+            .await
+        {
+            Ok(reply) => reply,
+            Err(error) => return toolError(tool, format!("Cannot open transfer: {error}")),
+        };
+        let transferId = beginReply
+            .get("transferId")
+            .and_then(serde_json::Value::as_str)
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        if transferId.is_empty() {
+            return toolError(tool, "Target device returned no transfer id".to_string());
+        }
+
+        let mut hasher = Sha256::new();
+        let mut pushed: i64 = 0;
+        let pushResult = self.pushFileChunks(
+            &targetNodeId, &transferId, &vfs, &sourcePath, &mut hasher, &mut pushed,
+        ).await;
+        if let Err(error) = pushResult {
+            // Best-effort abort; the commit with an empty hash never publishes.
+            drop(
+                self.executeInternalTool(
+                    &targetNodeId,
+                    FS_TRANSFER_COMMIT_TOOL,
+                    serde_json::json!({ "transfer_id": transferId, "expected_sha256": "aborted" }),
+                )
+                .await,
+            );
+            return toolError(tool, format!("Transfer failed: {error}"));
+        }
+        if pushed != sourceInfo.size {
+            drop(
+                self.executeInternalTool(
+                    &targetNodeId,
+                    FS_TRANSFER_COMMIT_TOOL,
+                    serde_json::json!({ "transfer_id": transferId, "expected_sha256": "aborted" }),
+                )
+                .await,
+            );
+            return toolError(
+                tool,
+                format!("Transfer incomplete: pushed {pushed} of {} bytes", sourceInfo.size),
+            );
+        }
+        let sha256 = format!("{:x}", hasher.finalize());
+        let commitReply = match self
+            .executeInternalTool(
+                &targetNodeId,
+                FS_TRANSFER_COMMIT_TOOL,
+                serde_json::json!({
+                    "transfer_id": transferId,
+                    "expected_sha256": sha256,
+                }),
+            )
+            .await
+        {
+            Ok(reply) => reply,
+            Err(error) => return toolError(tool, format!("Cannot commit transfer: {error}")),
+        };
+        let size = commitReply
+            .get("size")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(pushed);
+        let destination = commitReply
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(destinationPath.as_str());
+        toolData(
+            tool,
+            jsonResult(serde_json::json!({
+                "size": size,
+                "sha256": sha256,
+                "destination": destination,
+            })),
+        )
+    }
+
+    /// Streams bounded VFS reads through the owning backend.
+    #[allow(non_snake_case)]
+    async fn pushFileChunks(
+        &self,
+        targetNodeId: &str,
+        transferId: &str,
+        filesystem: &VisualFileSystem,
+        path: &str,
+        hasher: &mut Sha256,
+        pushed: &mut i64,
+    ) -> Result<(), String> {
+        let mut offset: u64 = 0;
+        loop {
+            let buffer = filesystem.readFileBytesRange(path, offset, TRANSFER_CHUNK_BYTES)?;
+            if buffer.is_empty() {
+                break;
+            }
+            let chunkBytes = buffer.len();
+            self.pushOneChunk(targetNodeId, transferId, *pushed, &buffer).await?;
+            hasher.update(&buffer);
+            *pushed += chunkBytes as i64;
+            offset += chunkBytes as u64;
+        }
+        Ok(())
+    }
+
+    /// Sends one ordered chunk to the receiving device.
+    #[allow(non_snake_case)]
+    async fn pushOneChunk(
+        &self,
+        targetNodeId: &str,
+        transferId: &str,
+        offset: i64,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        self.executeInternalTool(
+            targetNodeId,
+            FS_TRANSFER_CHUNK_TOOL,
+            serde_json::json!({
+                "transfer_id": transferId,
+                "offset": offset.to_string(),
+                "content_base64": STANDARD.encode(bytes),
+            }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Pull-based transfer: streams a remote file onto this device.
+    /// Returns (size, sha256).
+    #[allow(non_snake_case)]
+    pub async fn fsPullFromRemote(
+        &self,
+        sourceNodeId: &str,
+        sourceInnerPath: &str,
+        destinationPath: &str,
+    ) -> Result<(i64, String), String> {
+        let filesystem = self.transferVfs();
+        let destinationPath = filesystem.fileResource(None, destinationPath)?;
+        let destinationPath = operit_host_api::FileSource::vfsPath(&destinationPath);
+        let (parent, _) = destinationPath.rsplit_once('/').ok_or("Invalid destination parent")?;
+        if parent.is_empty() { return Err("Invalid destination parent".into()); }
+        filesystem.makeDirectory(parent, true)
+            .map_err(|error| format!("Cannot create destination directory: {error}"))?;
+        let tempPath = format!("{parent}/operit-part-{}", uuid::Uuid::new_v4());
+        let (totalSize, mut bytes) = self.readRemoteChunk(
+            sourceNodeId, sourceInnerPath, 0, TRANSFER_CHUNK_BYTES as i64,
+        ).await?;
+        let _staging = filesystem.stageCacheFile(&tempPath)?;
+        filesystem.writeFileBytes(&tempPath, &[])
+            .map_err(|error| format!("Cannot open transfer temp file: {error}"))?;
+        let mut hasher = Sha256::new();
+        let mut offset = 0;
+        let transfer = async {
+            while offset < totalSize {
+                hasher.update(&bytes);
+                filesystem.appendFileBytes(&tempPath, &bytes)
+                    .map_err(|error| format!("Cannot write transfer temp file: {error}"))?;
+                offset += bytes.len() as i64;
+                if offset < totalSize {
+                    let (size, next) = self.readRemoteChunk(
+                        sourceNodeId, sourceInnerPath, offset, TRANSFER_CHUNK_BYTES as i64,
+                    ).await?;
+                    if size != totalSize {
+                        return Err("Source file size changed during transfer".to_string());
+                    }
+                    bytes = next;
+                }
+            }
+            Ok(())
+        }.await;
+        if let Err(error) = transfer {
+            drop(filesystem.deleteFile(&tempPath, false));
+            return Err(error);
+        }
+        let sha256 = format!("{:x}", hasher.finalize());
+        if let Err(error) = filesystem.moveFile(&tempPath, destinationPath) {
+            drop(filesystem.deleteFile(&tempPath, false));
+            return Err(format!("Cannot publish destination: {error}"));
+        }
+        Ok((totalSize, sha256))
+    }
+
+    /// Dispatches one internal transport tool to an explicit device.
+    #[allow(non_snake_case)]
+    pub async fn executeInternalTool(
+        &self,
+        nodeId: &str,
+        toolName: &str,
+        parameters: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let request = JsToolCallRequest {
+            tool_type: "default".to_string(),
+            tool_name: toolName.to_string(),
+            parameters: parameters
+                .as_object()
+                .map(|object| {
+                    object
+                        .iter()
+                        .map(|(key, value)| match value {
+                            serde_json::Value::String(text) => {
+                                (key.clone(), serde_json::Value::String(text.clone()))
+                            }
+                            other => (
+                                key.clone(),
+                                serde_json::Value::String(other.to_string()),
+                            ),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            device: Some(JsDeviceToolCall {
+                node_id: nodeId.to_string(),
+                invocation_id: uuid::Uuid::new_v4().to_string(),
+                action: JsDeviceToolAction::Execute,
+                timeout_ms: 120_000,
+            }),
+        };
+        let gateway = toolRuntimeFileGateway(self.transferRuntimeSupport());
+        let reply = gateway.dispatchRemoteTool(request).await;
+        if !reply.success {
+            return Err(reply.error.unwrap_or_else(|| "Transfer step failed".to_string()));
+        }
+        match reply.data {
+            JsToolCallResultData::Value(value) => Ok(value),
+            JsToolCallResultData::Binary(bytes) => Ok(serde_json::Value::String(
+                String::from_utf8_lossy(&bytes).to_string(),
+            )),
+        }
+    }
+}
+
+/// One endpoint of a cross-node transfer.
+#[derive(Clone, Debug)]
+#[allow(non_snake_case)]
+pub struct TransferEndpoint {
+    /// `None` when the endpoint is this device.
+    pub nodeId: Option<String>,
+    /// Target-local path (prefix stripped).
+    pub innerPath: String,
+    /// The path exactly as typed, for result echo.
+    pub typed: String,
+}
+
+/// A copy/move whose endpoints live on different devices.
+#[allow(non_snake_case)]
+pub struct CrossNodeTransfer {
+    pub source: TransferEndpoint,
+    pub destination: TransferEndpoint,
+}
+
+impl StandardFileSystemTools {
+    /// Classifies a two-path tool call. Returns `Some` only when the endpoints
+    /// live on different devices; `None` keeps the existing single-device flow.
+    #[allow(non_snake_case)]
+    pub fn resolveTransferEndpoints(
+        &self,
+        tool: &AITool,
+        pathParameters: &[&str],
+    ) -> Result<Option<(TransferEndpoint, TransferEndpoint)>, String> {
+        let mut endpoints: Vec<TransferEndpoint> = Vec::new();
+        for name in pathParameters {
+            let parameter = parameterValue(tool, name);
+            if parameter.trim().is_empty() {
+                continue;
+            }
+            let value = self.transferAddress(&parameter)?;
+            if splitQualified(&value) {
+                let state = self.transferRuntimeSupport().coreNodeRouteState().map_err(|error| {
+                    format!("Cross-device path '{value}' requires CoreNode routing: {error}")
+                })?;
+                match state.resolveQualifiedVfsPath(&value)? {
+                    crate::runtime_support::QualifiedVfsResolution::LocalPath(innerPath) => {
+                        let innerPath = self.transferPath(&innerPath)?;
+                        endpoints.push(TransferEndpoint {
+                            nodeId: None,
+                            innerPath,
+                            typed: value.trim().to_string(),
+                        });
+                    }
+                    crate::runtime_support::QualifiedVfsResolution::RemoteTarget {
+                        node,
+                        innerPath,
+                        ..
+                    } => {
+                        if !node.canExecute {
+                            return Err(format!(
+                                "Device cannot run file operations: {}",
+                                crate::runtime_support::coreNodeReferenceLabel(node)
+                            ));
+                        }
+                        if !node.reachable {
+                            return Err(format!(
+                                "Device is currently unreachable: {}",
+                                crate::runtime_support::coreNodeReferenceLabel(node)
+                            ));
+                        }
+                        endpoints.push(TransferEndpoint {
+                            nodeId: Some(node.nodeId.clone()),
+                            innerPath: innerPath.to_string(),
+                            typed: value.trim().to_string(),
+                        });
+                    }
+                }
+            } else {
+                let innerPath = self.transferPath(&value)?;
+                endpoints.push(TransferEndpoint {
+                    nodeId: None,
+                    innerPath,
+                    typed: value.trim().to_string(),
+                });
+            }
+        }
+        if endpoints.len() < 2 {
+            return Ok(None);
+        }
+        let (source, destination) = (endpoints[0].clone(), endpoints[1].clone());
+        if source.nodeId == destination.nodeId {
+            return Ok(None);
+        }
+        Ok(Some((source, destination)))
+    }
+
+    fn splitQualifiedCalled(text: &str) -> bool {
+        splitQualified(text)
+    }
+
+    /// Streams one file between two devices and verifies size + SHA-256.
+    /// Returns (bytes, sha256).
+    #[allow(non_snake_case)]
+    pub async fn executeCrossNodeTransfer(
+        &self,
+        source: &TransferEndpoint,
+        destination: &TransferEndpoint,
+    ) -> Result<(i64, String), String> {
+        if source.nodeId.is_none() {
+            let vfs = self.transferVfs();
+            let sourceInfo = vfs
+                .fileInfo(&source.innerPath)
+                .map_err(|error| format!("Cannot inspect source: {error}"))?;
+            if !sourceInfo.exists {
+                return Err(format!("Source does not exist: {}", source.typed));
+            }
+            if sourceInfo.fileType == "directory" {
+                return Err(
+                    "Cross-node transfer supports files only; compress the directory first"
+                        .to_string(),
+                );
+            }
+            let synthetic = AITool {
+                name: FS_PUSH_FILE_TOOL.to_string(),
+                parameters: vec![
+                    ToolParameter {
+                        name: "target_node_id".to_string(),
+                        value: destination.nodeId.clone().unwrap_or_default(),
+                    },
+                    ToolParameter {
+                        name: "source_path".to_string(),
+                        value: source.innerPath.clone(),
+                    },
+                    ToolParameter {
+                        name: "destination_path".to_string(),
+                        value: destination.innerPath.clone(),
+                    },
+                ],
+            };
+            let result = self.fsPushFileAsync(&synthetic).await;
+            return extractTransferSizeSha(result);
+        }
+        if destination.nodeId.is_none() {
+            return self
+                .fsPullFromRemote(
+                    source.nodeId.as_deref().unwrap_or_default(),
+                    &source.innerPath,
+                    &destination.innerPath,
+                )
+                .await;
+        }
+        // Remote -> remote: the source device pushes directly to the target.
+        let reply = self
+            .executeInternalTool(
+                source.nodeId.as_deref().unwrap_or_default(),
+                FS_PUSH_FILE_TOOL,
+                serde_json::json!({
+                    "target_node_id": destination.nodeId.clone().unwrap_or_default(),
+                    "source_path": source.innerPath,
+                    "destination_path": destination.innerPath,
+                }),
+            )
+            .await?;
+        extract_size_sha(&reply).ok_or_else(|| "Target returned no transfer summary".to_string())
+    }
+
+    /// Removes the source after a successful cross-node move.
+    #[allow(non_snake_case)]
+    pub async fn deleteTransferSource(&self, source: &TransferEndpoint) -> Result<(), String> {
+        match &source.nodeId {
+            None => {
+                let vfs = self.transferVfs();
+                vfs.deleteFile(&source.innerPath, true)
+            }
+            Some(nodeId) => {
+                self.executeInternalTool(
+                    nodeId,
+                    "delete_file",
+                    serde_json::json!({ "path": source.innerPath }),
+                )
+                .await
+                .map(|_| ())
+            }
+        }
+    }
+}
+
+fn extractTransferSizeSha(result: ToolResult) -> Result<(i64, String), String> {
+    if !result.success {
+        return Err(result
+            .error
+            .unwrap_or_else(|| "Transfer failed".to_string()));
+    }
+    match result.result {
+        ToolResultData::JsonResultData(data) => {
+            extract_size_sha(&data.value).ok_or_else(|| "Target returned no transfer summary".to_string())
+        }
+        _ => Err("Target returned an unexpected transfer result".to_string()),
+    }
+}
+
+fn extract_size_sha(value: &serde_json::Value) -> Option<(i64, String)> {
+    let size = value.get("size").and_then(serde_json::Value::as_i64)?;
+    let sha256 = value
+        .get("sha256")
+        .and_then(serde_json::Value::as_str)?
+        .to_string();
+    Some((size, sha256))
+}
+
+/// Syntactic check mirroring the resolver's prefix rule.
+fn splitQualified(text: &str) -> bool {
+    operit_vfs::VfsPath::splitNodePath(text).is_some()
+}

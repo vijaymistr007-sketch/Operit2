@@ -1,0 +1,228 @@
+name: operit2
+description: "A new Flutter project."
+# The following line prevents the package from being accidentally published to
+# pub.dev using `flutter pub publish`. This is preferred for private packages.
+publish_to: 'none' # Remove this line if you wish to publish to pub.dev
+
+# The following defines the version and build number for your application.
+# A version number is three numbers separated by dots, like 1.2.43
+# followed by an optional build number separated by a +.
+# Both the version and the builder number may be overridden in flutter
+# build by specifying --build-name and --build-number, respectively.
+# In Android, build-name is used as versionName while build-number used as versionCode.
+# Read more about Android versioning at https://developer.android.com/studio/publish/versioning
+# In iOS, build-name is used as CFBundleShortVersionString while build-number is used as CFBundleVersion.
+# Read more about iOS versioning at
+# https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
+# In Windows, build-name is used as the major, minor, and patch parts
+# of the product and file versions while build-number is used as the build suffix.
+version: 2.0.0+74
+
+environment:
+  sdk: ^3.10.8
+
+# Dependencies specify other packages that your package needs in order to work.
+# To automatically upgrade your package dependencies to the latest versions
+# consider running `flutter pub upgrade --major-versions`. Alternatively,
+# dependencies can be manually updated by changing the version numbers below to
+# the latest version available on pub.dev. To see which dependencies have newer
+# versions available, run `flutter pub outdated`.
+dependencies:
+  operit_ui:
+    path: ../packages/operit_ui
+  operit_folder_access:
+    path: ../thirdparty/operit_folder_access
+  operit_system_fonts:
+    path: ../thirdparty/operit_system_fonts
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+
+  # The following adds the Cupertino Icons font to your application.
+  # Use with the CupertinoIcons class for iOS style icons.
+  crypto: ^3.0.6
+  cupertino_icons: ^1.0.8
+  flutter_math_fork:
+    path: ../thirdparty/flutter_math_fork
+  flutter_svg: ^2.3.0
+  html: ^0.15.6
+  http: ^1.2.2
+  web_socket_channel: ^3.0.3
+  web: ^1.1.1
+  dynamic_color: ^1.8.1
+  hooks: ^2.0.0
+  printing: ^5.14.3
+  audioplayers: ^6.7.0
+  video_player: ^2.11.1
+  # Uses the shared video backend with bounded runtime asset streams.
+  fvp:
+    path: ../thirdparty/fvp
+  path_provider: ^2.1.5
+  path_provider_ohos:
+    git:
+      url: https://github.com/sskycd/flutter_packages-ohos.git
+      ref: 07f5d0b50e410d38ef49344176b3b9be898704c9
+      path: packages/path_provider/path_provider_ohos
+  path: ^1.9.1
+  pub_semver: ^2.2.1
+  record: ^6.2.1
+  record_ohos:
+    path: ../thirdparty/record_ohos
+  archive: ^4.0.9
+  xml: ^6.6.1
+  webview_all:
+    path: ../thirdparty/webview_all
+  webview_all_windows: ^1.2.1
+  url_launcher: ^6.3.2
+  package_info_plus: ^10.2.2
+  url_launcher_ohos:
+    git:
+      url: https://github.com/sskycd/flutter_packages-ohos.git
+      ref: 07f5d0b50e410d38ef49344176b3b9be898704c9
+      path: packages/url_launcher/url_launcher_ohos
+  file_selector: ^1.1.0
+  image_picker_android: ^0.8.13+17
+  image_picker_ios:
+    path: ../thirdparty/image_picker_ios
+  image_picker_platform_interface: ^2.11.1
+  camera_platform_interface: ^2.15.0
+  camera_android_camerax: 0.7.2
+  camera_avfoundation: ^0.11.1
+  camera_desktop: ^2.0.0
+  mime: ^2.0.0
+  image_picker_windows:
+    path: ../thirdparty/image_picker_windows
+  image_picker_for_web:
+    path: ../thirdparty/image_picker_for_web
+  image_picker_ohos:
+    path: ../thirdparty/image_picker_ohos
+  image_picker_macos:
+    path: ../thirdparty/image_picker_macos
+  file_selector_android:
+    path: ../thirdparty/file_selector_android
+  file_selector_ios:
+    path: ../thirdparty/file_selector_ios
+  file_selector_platform_interface:
+    path: ../thirdparty/file_selector_platform_interface
+  file_selector_ohos:
+    path: ../thirdparty/file_selector_ohos
+  xterm:
+    path: ../thirdparty/xterm
+  liquid_glass_widgets:
+    path: ../thirdparty/liquid_glass_widgets
+  desktop_drop: ^0.7.1
+  desktop_multi_window: ^0.3.0
+  floating_windows:
+    path: ../thirdparty/floating_windows
+  desktop_widgets:
+    path: ../thirdparty/desktop_widgets
+  operit_keep_alive:
+    path: ../thirdparty/operit_keep_alive
+  geolocator: ^14.1.1
+  mobile_scanner: ^7.4.2
+  qr_flutter: ^4.1.0
+  zxing2: ^0.2.4
+  image: ^4.10.0
+  share_plus: ^13.3.1
+
+dev_dependencies:
+  video_player_platform_interface: ^6.9.0
+  file_selector_web: ^0.9.5
+  webview_all_linux: ^1.4.0
+  webview_all_web: ^1.2.1
+  webview_flutter_platform_interface: ^2.15.1
+  webview_flutter_wkwebview:
+    path: ../thirdparty/webview_flutter_wkwebview
+  ffi: ^2.2.0
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+
+  # The "flutter_lints" package below contains a set of recommended lints to
+  # encourage good coding practices. The lint set provided by the package is
+  # activated in the `analysis_options.yaml` file located at the root of your
+  # package. See that file for information about deactivating specific lint
+  # rules and activating additional ones.
+  flutter_lints: ^6.0.0
+  share_plus_platform_interface: ^7.2.0
+
+dependency_overrides:
+  record_windows:
+    path: ../thirdparty/record_windows
+  desktop_multi_window:
+    path: ../thirdparty/desktop_multi_window
+  webview_all_linux:
+    path: ../thirdparty/webview_all_linux
+  image_picker_ios:
+    path: ../thirdparty/image_picker_ios
+  dynamic_color:
+    path: ../thirdparty/dynamic_color
+  webview_flutter_wkwebview:
+    path: ../thirdparty/webview_flutter_wkwebview
+  webview_platform_interface:
+    path: ../thirdparty/webview_platform_interface
+  webview_all_ohos:
+    path: ../thirdparty/webview_all_ohos
+  file_selector_android:
+    path: ../thirdparty/file_selector_android
+  file_selector_ios:
+    path: ../thirdparty/file_selector_ios
+  file_selector_platform_interface:
+    path: ../thirdparty/file_selector_platform_interface
+  file_selector_web:
+    path: ../thirdparty/file_selector_web
+  webview_all_web:
+    path: ../thirdparty/webview_all_web
+  webview_all_windows:
+    path: ../thirdparty/webview_all_windows
+  webview_flutter_android:
+    path: ../thirdparty/webview_flutter_android
+  webview_flutter_platform_interface:
+    path: ../thirdparty/webview_flutter_platform_interface
+  # image 4.11.0 declares `archive: ^4.0.9` but calls ZLibDecoder.decodeLazy, which only
+  # exists in archive >= 4.5.0. pdf (via printing) pins archive below 4.1.0, so any fresh
+  # dependency resolution lands on the broken 4.11.0 and the Dart build fails to compile
+  # with "The method 'decodeLazy' isn't defined for the type 'ZLibDecoder'".
+  # Remove this once the bundled Flutter SDK ships Dart >= 3.12 (pdf 3.13.1, which lifts
+  # the archive cap, requires it).
+  image: ">=4.10.0 <4.11.0"
+
+# For information on the generic Dart part of this file, see the
+# following page: https://dart.dev/tools/pub/pubspec
+
+# The following section is specific to Flutter packages.
+flutter:
+  generate: true
+  uses-material-design: true
+  licenses:
+    - assets/fonts/HarmonyOS-Sans-LICENSE.txt
+    - assets/webview/darkreader-LICENSE.txt
+  assets:
+    - android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+    - assets/images/operit_avatar.png
+    - assets/images/contributors/
+    - assets/model_logos/
+    - assets/webview/
+    - assets/operit/plugins/buildin/
+    - assets/operit/plugins/external/
+  fonts:
+    - family: HarmonyOS Sans SC
+      fonts:
+        - asset: assets/fonts/HarmonyOS_Sans_SC_Thin.ttf
+          weight: 200
+        - asset: assets/fonts/HarmonyOS_Sans_SC_Light.ttf
+          weight: 300
+        - asset: assets/fonts/HarmonyOS_Sans_SC_Regular.ttf
+          weight: 400
+        - asset: assets/fonts/HarmonyOS_Sans_SC_Medium.ttf
+          weight: 500
+        - asset: assets/fonts/HarmonyOS_Sans_SC_Bold.ttf
+          weight: 700
+    - family: OperitTerminalMono
+      fonts:
+        - asset: assets/fonts/CascadiaMono.ttf
+    - family: OperitCodeMono
+      fonts:
+        - asset: assets/fonts/OperitCodeMono-Regular.otf

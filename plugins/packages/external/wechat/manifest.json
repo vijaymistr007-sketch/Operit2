@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "toolpkg_id": "com.operit.wechat_bot",
+  "version": "1.2.1",
+  "api_version": "2.0.0",
+  "main": "dist/main.js",
+  "display_name": {
+    "zh": "微信 Bot",
+    "en": "WeChat Bot", "ru": "Бот WeChat"
+  },
+  "description": {
+    "zh": "扫码连接微信，支持消息与媒体收发、独立聊天记录、角色卡和 Waifu 自动回复。",
+    "en": "Connect WeChat with QR login, messaging, encrypted media, persistent conversations and character/Waifu replies.", "ru": "Подключение к WeChat по QR-коду: сообщения, зашифрованные медиа, история чатов и ответы персонажей в обычном режиме или Waifu."
+  },
+  "enabled_by_default": false,
+  "installation_scope": "device",
+  "subpackages": [
+    {
+      "id": "wechat",
+      "entry": "dist/tools.js"
+    }
+  ],
+  "resources": [],
+  "wasm_modules": [
+    {
+      "id": "silk-decoder",
+      "path": "resources/silk-decoder.wasm",
+      "source_language": "c",
+      "abi": "memory",
+      "exports": ["_initialize", "malloc", "silk_decode"]
+    }
+  ],
+  "optional_requires": [
+    {
+      "id": "com.operit.waifu",
+      "min_version": "1.0.0"
+    },
+    {
+      "id": "com.operit.character_cards",
+      "min_version": "0.1.0"
+    }
+  ],
+  "public_api": "src/channel-api.ts"
+}

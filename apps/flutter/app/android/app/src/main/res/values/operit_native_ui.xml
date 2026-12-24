@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="operit_install_permission_missing">Allow Operit to install apps, then try again.</string>
+    <string name="operit_automation_requires_android8">UI automation requires Android 8.0 or later.</string>
+    <string name="operit_accessibility_signatures_differ">The installed Operit2 Accessibility app is signed differently than Operit. Uninstall Operit2 Accessibility in system app settings, then return here and grant access.</string>
+    <string name="operit_allow_package_installs">Allow Operit to install apps, then return and continue installation. The installer has been saved; no need to download it again.</string>
+    <string name="operit_confirm_system_installer">The installer is open. Confirm installation in the system window.</string>
+    <string name="operit_allow_storage_access">Grant file management access, then confirm the storage folder.</string>
+    <string name="operit_runtime_preparing">Preparing the local runtime</string>
+    <string name="operit_runtime_preparing_assets">Preparing local runtime resources</string>
+    <string name="operit_runtime_initializing">Starting the local core service</string>
+    <string name="operit_runtime_ready">Local runtime ready</string>
+    <string name="operit_runtime_failed">Could not start the local runtime</string>
+    <string name="operit_enable_accessibility_in_settings">In app permissions, grant UI automation access, then install and enable Operit2 Accessibility.</string>
+    <string name="operit_runtime_connecting">Connecting to the module core</string>
+    <string name="operit_music_channel">Operit media playback</string>
+    <string name="operit_music_controls">Operit playback controls</string>
+    <string name="operit_music_player">Operit player</string>
+    <string name="operit_shizuku_denied">External Shizuku denied access</string>
+    <string name="operit_shizuku_embedded">Built-in Shizuku</string>
+    <string name="operit_shizuku_external">External Shizuku</string>
+    <string name="operit_shizuku_stopping">Stopping the built-in service</string>
+    <string name="operit_shizuku_wireless_android11">Wireless pairing requires Android 11 or later</string>
+    <string name="operit_shizuku_discovering">Finding and starting built-in Shizuku</string>
+    <string name="operit_shizuku_starting">Starting built-in Shizuku</string>
+    <string name="operit_shizuku_connecting">Connecting to the external service</string>
+    <string name="operit_shizuku_start_external">Start the external Shizuku app, then connect and grant access</string>
+    <string name="operit_working">Working…</string>
+    <string name="operit_operation_failed">Could not complete the action</string>
+    <string name="operit_restore_channel">System service recovery</string>
+    <string name="operit_restoring_service">Operit is restoring the built-in system service</string>
+    <string name="operit_restore_using_adb">Restoring through paired ADB without root</string>
+    <string name="operit_waiting_to_restore">Operit system service is waiting to recover</string>
+</resources>

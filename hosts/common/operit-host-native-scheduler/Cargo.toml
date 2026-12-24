@@ -1,0 +1,36 @@
+[package]
+name = "operit-host-native-scheduler"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[features]
+default = ["javascript"]
+javascript = ["dep:v8"]
+# Desktop simulator mode that uses the ESP32 host worker stack budget.
+esp32-compat = ["dep:corosensei", "dep:windows-sys"]
+
+[dependencies]
+corosensei = { version = "0.3.4", optional = true }
+bytes = "1"
+serde_json = "1"
+operit-host-api = { path = "../../../core/crates/foundation/host-api" }
+tokio = { version = "1", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
+v8 = { version = "152.2.0", optional = true }
+
+# The Host supervisor drives one current-thread runtime for every worker.
+# Affine workers enter its Handle; they never construct an additional executor.
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", optional = true, features = ["Win32_System_Memory", "Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["io-util"] }
+
+# Guarded stack tests optimize the executor and task code without changing stack budgets.
+[profile.test]
+opt-level = 3
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

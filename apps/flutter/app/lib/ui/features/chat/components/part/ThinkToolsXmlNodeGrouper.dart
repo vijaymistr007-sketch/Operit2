@@ -1,0 +1,653 @@
+// ignore_for_file: file_names
+
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:flutter/rendering.dart' show ScrollDirection;
+
+import 'package:operit2/l10n/AppLocalization.dart';
+
+import '../../../../../util/ChatMarkupRegex.dart';
+import '../../../../common/interactions/ChainedScrollController.dart';
+import '../../../../common/interactions/MessagePressShield.dart';
+import '../../../../common/markdown/MarkdownNodeGrouper.dart';
+import 'ChatActivityRowStyle.dart';
+
+const Duration _groupFadeDuration = Duration(milliseconds: 800);
+const Duration _contentFadeDuration = Duration(milliseconds: 200);
+const Duration _arrowRotationDuration = Duration(milliseconds: 300);
+const Duration _instantDuration = Duration.zero;
+
+class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {
+  const ThinkToolsXmlNodeGrouper({
+    required this.showThinkingProcess,
+    this.forceExpandGroups = false,
+  });
+
+  final bool showThinkingProcess;
+  final bool forceExpandGroups;
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        other is ThinkToolsXmlNodeGrouper &&
+            other.showThinkingProcess == showThinkingProcess &&
+            other.forceExpandGroups == forceExpandGroups;
+  }
+
+  @override
+  int get hashCode {
+    return Object.hash(showThinkingProcess, forceExpandGroups);
+  }
+
+  /// Groups consecutive thinking, tool and search activity in any order.
+  @override
+  List<MarkdownGroupedItem> group(
+    List<MarkdownNodeStable> nodes,
+    String rendererId,
+  ) {
+    // Group bodies render XML only, so visible Markdown is a hard boundary.
+    final out = <MarkdownGroupedItem>[];
+    var i = 0;
+    while (i < nodes.length) {
+      final node = nodes[i];
+
+      if (node.type != MarkdownNodeType.xmlBlock ||
+          !_isGroupActivityTag(_extractXmlTagName(node))) {
+        out.add(MarkdownSingleItem(i++));
+        continue;
+      }
+
+      var j = i;
+      var hasCallOrSearch = false;
+      while (j < nodes.length) {
+        final next = nodes[j];
+        if (_isToolGroupingSeparatorNode(next)) {
+          j++;
+          continue;
+        }
+        if (next.type != MarkdownNodeType.xmlBlock) {
+          break;
+        }
+        final nextTag = _extractXmlTagName(next);
+        if (nextTag == 'meta') {
+          j++;
+          continue;
+        }
+        if (!_isGroupActivityTag(nextTag)) {
+          break;
+        }
+        hasCallOrSearch |= nextTag == 'tool' || nextTag == 'search';
+        j++;
+      }
+
+      if (hasCallOrSearch) {
+        out.add(
+          MarkdownGroupItem(
+            startIndex: i,
+            endIndexInclusive: j - 1,
+            stableKey: 'think-tools-${node.stableKey}',
+          ),
+        );
+        i = j;
+      } else {
+        out.add(MarkdownSingleItem(i));
+        i++;
+      }
+    }
+
+    return out;
+  }
+
+  /// Selects activity tags using the current thinking visibility setting.
+  bool _isGroupActivityTag(String? tag) {
+    return switch (tag) {
+      'tool' || 'tool_result' || 'search' => true,
+      'think' || 'thinking' => showThinkingProcess,
+      _ => false,
+    };
+  }
+
+  @override
+  Widget renderGroup({
+    required MarkdownGroupItem group,
+    required List<MarkdownNodeStable> nodes,
+    required String rendererId,
+    required bool isVisible,
+    required bool isLastNode,
+    required Color textColor,
+    required MarkdownXmlRenderer xmlRenderer,
+    required MarkdownNodeRangeMergeRender mergeRender,
+    required Stream<String>? Function(int index) xmlStreamResolver,
+    required Stream<Object>? Function(int index) xmlMarkdownEventStreamResolver,
+    required void Function(String url)? onLinkClick,
+    required bool fillMaxWidth,
+    required TextStyle textStyle,
+  }) {
+    return _ThinkToolsXmlGroup(
+      key: ValueKey<String>(
+        'group-$rendererId-${group.stableKey}-$forceExpandGroups',
+      ),
+      group: group,
+      nodes: nodes,
+      isVisible: isVisible,
+      isLastNode: isLastNode,
+      textColor: textColor,
+      mergeRender: mergeRender,
+      xmlStreamResolver: xmlStreamResolver,
+      forceExpandGroups: forceExpandGroups,
+    );
+  }
+}
+
+class _ThinkToolsXmlGroup extends StatefulWidget {
+  const _ThinkToolsXmlGroup({
+    super.key,
+    required this.group,
+    required this.nodes,
+    required this.isVisible,
+    required this.isLastNode,
+    required this.textColor,
+    required this.mergeRender,
+    required this.xmlStreamResolver,
+    required this.forceExpandGroups,
+  });
+
+  final MarkdownGroupItem group;
+  final List<MarkdownNodeStable> nodes;
+  final bool isVisible;
+  final bool isLastNode;
+  final Color textColor;
+  final MarkdownNodeRangeMergeRender mergeRender;
+  final Stream<String>? Function(int index) xmlStreamResolver;
+  final bool forceExpandGroups;
+
+  @override
+  State<_ThinkToolsXmlGroup> createState() => _ThinkToolsXmlGroupState();
+}
+
+class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
+  static const double _maxBodyHeight = 420;
+
+  bool _expanded = false;
+  bool? _userOverride;
+  bool _wasExecutionActive = false;
+  bool _followLatest = true;
+  int _bodyOrigin = 0;
+  int _previousToolCount = 0;
+  bool _bodyTouched = false;
+  bool _scrollScheduled = false;
+  ScrollDirection _bodyScrollDirection = ScrollDirection.idle;
+  final Set<int> _activeBodyScrollPointers = <int>{};
+  final ScrollController _bodyScrollController = ChainedScrollController();
+  final ValueNotifier<int> _elapsedSeconds = ValueNotifier<int>(0);
+  Timer? _tickerTimer;
+
+  @override
+  void dispose() {
+    _tickerTimer?.cancel();
+    _elapsedSeconds.dispose();
+    _bodyScrollController.dispose();
+    super.dispose();
+  }
+
+  void _scheduleFollowLatest() {
+    if (_scrollScheduled ||
+        !_expanded ||
+        !_wasExecutionActive ||
+        !_followLatest ||
+        _activeBodyScrollPointers.isNotEmpty) {
+      return;
+    }
+    _scrollScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollScheduled = false;
+      if (!mounted ||
+          !_expanded ||
+          !_wasExecutionActive ||
+          !_followLatest ||
+          _activeBodyScrollPointers.isNotEmpty ||
+          !_bodyScrollController.hasClients ||
+          _bodyScrollController.position.isScrollingNotifier.value) {
+        return;
+      }
+      final position = _bodyScrollController.position;
+      if (position.pixels != position.maxScrollExtent) {
+        _bodyScrollController.jumpTo(position.maxScrollExtent);
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  /// Holds off queued jumps while touch or trackpad gestures take ownership.
+  void _handleBodyPointerStart(PointerEvent event) {
+    _bodyTouched = true;
+    _activeBodyScrollPointers.add(event.pointer);
+  }
+
+  void _handleBodyPointerEnd(PointerEvent event) {
+    _activeBodyScrollPointers.remove(event.pointer);
+    _scheduleFollowLatest();
+  }
+
+  /// Follows body size changes and user scrolling in this group's viewport.
+  bool _handleBodyScrollNotification(Notification notification) {
+    // Shrink-wrapped viewports can leave nested notifications at depth zero,
+    // so also verify which scrollable actually sent the notification.
+    final source = switch (notification) {
+      ScrollNotification(depth: 0, :final context) => context,
+      ScrollMetricsNotification(depth: 0, :final context) => context,
+      _ => null,
+    };
+    if (source == null ||
+        !_bodyScrollController.hasClients ||
+        Scrollable.maybeOf(source)?.position !=
+            _bodyScrollController.position) {
+      return false;
+    }
+    if (notification is UserScrollNotification) {
+      _bodyScrollDirection = notification.direction;
+      if (_bodyScrollDirection == ScrollDirection.forward) {
+        _followLatest = false;
+      } else if (_bodyScrollDirection == ScrollDirection.reverse) {
+        _followLatest = notification.metrics.extentAfter <= 1;
+      }
+    } else if (notification is ScrollUpdateNotification &&
+        (_bodyScrollDirection != ScrollDirection.idle ||
+            notification.dragDetails != null)) {
+      // Wheel/trackpad updates can have no dragDetails. Pause on the first
+      // upward movement; resume only after the user actually reaches bottom.
+      final delta = notification.scrollDelta ?? 0;
+      if (delta < 0) {
+        _followLatest = false;
+      } else if (delta > 0 && notification.metrics.extentAfter <= 1) {
+        _followLatest = true;
+      }
+    } else if (notification is ScrollEndNotification ||
+        notification is ScrollMetricsNotification) {
+      _scheduleFollowLatest();
+    }
+    return false;
+  }
+
+  /// Keeps the initial tail at a fixed origin, just like the chat transcript.
+  /// Later rows grow forward without renumbering any mounted history rows.
+  Widget _buildBodyList(
+    List<Widget> children,
+    int toolCount, {
+    required bool live,
+  }) {
+    final headerHeight =
+        ChatActivityRowStyle.iconSize +
+        ChatActivityRowStyle.headerPadding.vertical;
+    // A centered viewport needs a bounded height. Tool headers alone give
+    // a lower bound even when a plugin hides an entire thinking entry.
+    final fillsViewport = toolCount * headerHeight >= _maxBodyHeight;
+    // A replay may arrive in batches after a short first frame. Anchor the
+    // first full batch before layout, but never move an interactive viewport.
+    final firstFullBatch =
+        _bodyOrigin == 0 &&
+        !_bodyTouched &&
+        _followLatest &&
+        (toolCount - _previousToolCount) * headerHeight >= _maxBodyHeight &&
+        _bodyScrollController.hasClients &&
+        _bodyScrollController.position.hasContentDimensions &&
+        _bodyScrollController.position.maxScrollExtent == 0;
+    _previousToolCount = toolCount;
+    if (!fillsViewport) {
+      _bodyOrigin = 0;
+    } else if (!_bodyScrollController.hasClients ||
+        firstFullBatch ||
+        _bodyOrigin > children.length) {
+      _bodyOrigin = live ? children.length : 0;
+    }
+    final origin = _bodyOrigin;
+    const center = ValueKey('activity-tail');
+
+    return Padding(
+      padding: const EdgeInsets.only(right: 14),
+      child: CustomScrollView(
+        controller: _bodyScrollController,
+        // The group already owns a scrollbar outside the content padding.
+        scrollBehavior: ScrollConfiguration.of(context).copyWith(
+          scrollbars: false,
+        ),
+        primary: false,
+        shrinkWrap: origin == 0,
+        center: origin == 0 ? null : center,
+        anchor: origin == 0 ? 0 : 1,
+        semanticChildCount: children.length,
+        slivers: [
+          if (origin > 0)
+            SliverList(
+              delegate: SliverChildBuilderDelegate(
+                (_, index) => children[origin - index - 1],
+                childCount: origin,
+                semanticIndexCallback: (_, index) => origin - index - 1,
+              ),
+            ),
+          SliverList(
+            key: center,
+            delegate: SliverChildBuilderDelegate(
+              (_, index) => children[origin + index],
+              childCount: children.length - origin,
+              semanticIndexOffset: origin,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final endExclusive = widget.group.endIndexInclusive + 1;
+    final slice = widget.nodes.sublist(widget.group.startIndex, endExclusive);
+    final tags = slice
+        .where((node) => node.type == MarkdownNodeType.xmlBlock)
+        .map(_extractXmlTagName)
+        .toList();
+    final toolCount = tags.where((tag) => tag == 'tool').length;
+    final searchCount = tags.where((tag) => tag == 'search').length;
+    final thinkCount = tags
+        .where((tag) => tag == 'think' || tag == 'thinking')
+        .length;
+
+    final tailNodes = widget.nodes.sublist(endExclusive);
+    final hasLiveXmlStream =
+        Iterable<int>.generate(slice.length, (index) => index).any(
+          (index) =>
+              widget.xmlStreamResolver(widget.group.startIndex + index) != null,
+        );
+    // A group can include trailing separators beyond the last visible node.
+    final isLastContentGroup =
+        widget.isLastNode || tailNodes.every(_isToolGroupingSeparatorNode);
+    final isExecutionActive = hasLiveXmlStream && isLastContentGroup;
+
+    if (isExecutionActive) {
+      if (!_wasExecutionActive && _userOverride == null) {
+        _expanded = true;
+        _followLatest = true;
+      }
+      _tickerTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        _elapsedSeconds.value++;
+      });
+    } else {
+      // Execution finished (body text arrived, a later group took over, or
+      // the stream closed): fold the phase away unless the user opened it.
+      if (_wasExecutionActive &&
+          !widget.forceExpandGroups &&
+          _userOverride == null) {
+        _expanded = false;
+      }
+      _tickerTimer?.cancel();
+      _tickerTimer = null;
+    }
+
+    final l10n = context.l10n;
+    String buildDynamicTitle() {
+      final counts = <String>[
+        if (thinkCount > 0) l10n.toolGroupThinkingCount(thinkCount),
+        if (toolCount > 0) l10n.toolGroupCallCount(toolCount),
+        if (searchCount > 0 && toolCount == 0)
+          l10n.toolGroupSearchCount(searchCount),
+      ];
+      final countsSummary = counts.isEmpty
+          ? l10n.toolGroupCallCount(toolCount)
+          : counts.join(' · ');
+
+      final startedAt = slice
+          .map((node) => node.activityStartedAtMs)
+          .nonNulls
+          .firstOrNull;
+      final completedAt = isExecutionActive
+          ? DateTime.now().millisecondsSinceEpoch
+          : isLastContentGroup
+          ? slice.map((node) => node.activityCompletedAtMs).nonNulls.lastOrNull
+          : tailNodes
+                .map((node) => node.activityStartedAtMs)
+                .nonNulls
+                .firstOrNull;
+      final duration = startedAt != null && completedAt != null
+          ? Duration(milliseconds: completedAt - startedAt)
+          : Duration.zero;
+      final timeSuffix = duration.inSeconds > 0
+          ? ' (${formatExecutionDuration(duration)})'
+          : '';
+      final title = isExecutionActive
+          ? l10n.toolGroupExecuting
+          : l10n.toolGroupCompleted;
+      return '$title$timeSuffix · $countsSummary';
+    }
+
+    if (widget.forceExpandGroups) {
+      _expanded = true;
+    }
+    _wasExecutionActive = isExecutionActive;
+    _scheduleFollowLatest();
+
+    return AnimatedOpacity(
+      opacity: widget.forceExpandGroups || widget.isVisible ? 1 : 0,
+      duration: widget.forceExpandGroups
+          ? _instantDuration
+          : _groupFadeDuration,
+      child: RepaintBoundary(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(0, 0, 0, 4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              SelectionContainer.disabled(
+                child: MessagePressShieldRegion(
+                  child: InkWell(
+                    onTap: () {
+                      setState(() {
+                        final nextExpanded = !_expanded;
+                        _expanded = nextExpanded;
+                        _userOverride = nextExpanded;
+                      });
+                    },
+                    borderRadius: BorderRadius.circular(6),
+                    child: Padding(
+                      padding: ChatActivityRowStyle.headerPadding,
+                      child: Row(
+                        children: <Widget>[
+                          Flexible(
+                            child: ValueListenableBuilder<int>(
+                              valueListenable: _elapsedSeconds,
+                              builder: (context, _, _) => Text(
+                                buildDynamicTitle(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.bodySmall
+                                    ?.copyWith(
+                                      color: isExecutionActive
+                                          ? Theme.of(
+                                              context,
+                                            ).colorScheme.primary
+                                          : widget.textColor.withValues(
+                                              alpha: 0.7,
+                                            ),
+                                      fontWeight: OperitFontWeight.medium,
+                                    ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          AnimatedRotation(
+                            turns: _expanded ? 0.25 : 0,
+                            duration: widget.forceExpandGroups
+                                ? _instantDuration
+                                : _arrowRotationDuration,
+                            child: Icon(
+                              Icons.keyboard_arrow_right,
+                              size: 18,
+                              color: isExecutionActive
+                                  ? Theme.of(context).colorScheme.primary
+                                  : widget.textColor.withValues(alpha: 0.7),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              _ThinkToolsContentVisibility(
+                visible: _expanded,
+                duration: widget.forceExpandGroups
+                    ? _instantDuration
+                    : _contentFadeDuration,
+                builder: (context) {
+                  final bodyChildren = widget.mergeRender(
+                    startIndex: widget.group.startIndex,
+                    endIndexInclusive: widget.group.endIndexInclusive,
+                    renderInstanceKeyPrefix: 'group-${widget.group.stableKey}',
+                    shouldRenderNode: _renderToolGroupXmlNode,
+                  );
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 2, bottom: 4),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        maxHeight: _maxBodyHeight,
+                      ),
+                      child: NotificationListener<Notification>(
+                        onNotification: _handleBodyScrollNotification,
+                        child: Listener(
+                          onPointerDown: _handleBodyPointerStart,
+                          onPointerUp: _handleBodyPointerEnd,
+                          onPointerCancel: _handleBodyPointerEnd,
+                          onPointerPanZoomStart: _handleBodyPointerStart,
+                          onPointerPanZoomEnd: _handleBodyPointerEnd,
+                          child: Scrollbar(
+                            controller: _bodyScrollController,
+                            child: _buildBodyList(
+                              bodyChildren,
+                              toolCount,
+                              live: isExecutionActive,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ThinkToolsContentVisibility extends StatefulWidget {
+  const _ThinkToolsContentVisibility({
+    required this.visible,
+    required this.duration,
+    required this.builder,
+  });
+
+  final bool visible;
+  final Duration duration;
+  final WidgetBuilder builder;
+
+  @override
+  State<_ThinkToolsContentVisibility> createState() =>
+      _ThinkToolsContentVisibilityState();
+}
+
+class _ThinkToolsContentVisibilityState
+    extends State<_ThinkToolsContentVisibility>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final Animation<double> _alpha;
+  late bool _present;
+  Widget? _body;
+
+  @override
+  void initState() {
+    super.initState();
+    _present = widget.visible;
+    _controller =
+        AnimationController(
+          vsync: this,
+          duration: widget.duration,
+          value: widget.visible ? 1 : 0,
+        )..addStatusListener((status) {
+          if (status == AnimationStatus.dismissed && _present) {
+            setState(() {
+              _present = false;
+            });
+          }
+        });
+    _alpha = CurvedAnimation(parent: _controller, curve: Curves.linear);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ThinkToolsContentVisibility oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _controller.duration = widget.duration;
+    if (oldWidget.visible == widget.visible) {
+      return;
+    }
+    if (widget.visible) {
+      setState(() {
+        _present = true;
+      });
+      _controller.forward();
+    } else {
+      _controller.reverse();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_present) {
+      _body = null;
+      return const SizedBox.shrink();
+    }
+    // Closing reuses the last visible tree for its exit fade. Do not prepare
+    // updated details while collapsed, including during the outgoing animation.
+    if (widget.visible) _body = widget.builder(context);
+    return FadeTransition(opacity: _alpha, child: _body);
+  }
+}
+
+/// Reads the normalized activity kind from layout metadata.
+String? _extractXmlTagName(MarkdownNodeStable node) {
+  return ChatMarkupRegex.normalizeToolLikeTagName(node.xmlTagName);
+}
+
+/// Identifies layout-only Markdown nodes inside one XML grouping sequence.
+bool _isToolGroupingSeparatorNode(MarkdownNodeStable node) {
+  return node.type == MarkdownNodeType.htmlBreak ||
+      node.type == MarkdownNodeType.plainText && node.content.trim().isEmpty ||
+      node.type == MarkdownNodeType.xmlBlock &&
+          node.content.trim().isEmpty &&
+          node.xmlTagName == null;
+}
+
+/// Includes only XML nodes in the visible body of a tool group.
+bool _renderToolGroupXmlNode(MarkdownNodeStable node) {
+  return node.type == MarkdownNodeType.xmlBlock;
+}
+
+/// Formats execution or stopwatch duration into compact human-readable text
+/// with carryover: <60s -> Xs, 60s~59m59s -> Xmin [Ys], >=1h -> Xh [Ymin] [Zs].
+String formatExecutionDuration(Duration duration) {
+  final seconds = duration.inSeconds;
+  if (seconds <= 0) return '0s';
+  return [
+    if (seconds >= 3600) '${seconds ~/ 3600}h',
+    if (seconds % 3600 >= 60) '${seconds % 3600 ~/ 60}min',
+    if (seconds % 60 > 0) '${seconds % 60}s',
+  ].join(' ');
+}

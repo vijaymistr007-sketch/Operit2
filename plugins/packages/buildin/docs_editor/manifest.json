@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "toolpkg_id": "com.operit.office",
+  "version": "0.1.8",
+  "api_version": "2.0.1",
+  "main": "dist/main.js",
+  "display_name": { "zh": "Office 文档", "en": "Office documents", "ru": "Офисные документы"},
+  "description": { "zh": "离线打开、编辑及保存 DOCX、PPTX 和 PDF，提供工作区文档操作工具。", "en": "Offline DOCX, PPTX and PDF editing, with live workspace document tools.", "ru": "Локальная работа с DOCX, PPTX и PDF и редактирование документов рабочей области."},
+  "logo": "package_logo",
+  "enabled_by_default": false,
+  "installation_scope": "space",
+  "subpackages": [{ "id": "office", "entry": "dist/tools.js" }],
+  "resources": [
+    { "key": "package_logo", "path": "resources/logo.svg", "mime": "image/svg+xml" },
+    { "key": "office_html", "path": "dist/web/index.html", "mime": "text/html" },
+    { "key": "office_js", "path": "dist/web/app.js", "mime": "application/javascript" },
+    { "key": "office_css", "path": "dist/web/app.css", "mime": "text/css" },
+    { "key": "office_pdfium", "path": "dist/web/pdfium.wasm", "mime": "application/wasm" }
+  ]
+}

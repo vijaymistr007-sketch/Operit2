@@ -1,0 +1,12 @@
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "Operit2"
+    },
+    {
+      "name": "app_name_debug",
+      "value": "Operit2 Debug"
+    }
+  ]
+}

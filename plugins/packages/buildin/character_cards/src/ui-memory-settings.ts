@@ -1,0 +1,143 @@
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
+import type { MemorySettings, MemorySearchConfig, MemoryChatListing, MemoryAutoSaveStatus, MemoryRebuildProgress, MemorySearchDebug } from "./model";
+import type { MemoryTarget } from "./ui-memory-workspace";
+import { assertMemorySettings, assertSearchConfig, MEMORY_REBUILD_WINDOW_RANGE } from "./validation";
+import { nativeUi, uiDate, uiNumber, uiRequest, uiState } from "./ui-controls";
+import { text, format } from "./lang.js";
+
+interface SettingsState {
+  settings: MemorySettings | null; config: MemorySearchConfig | null; listing: MemoryChatListing | null;
+  queue: MemoryAutoSaveStatus | null; progress: MemoryRebuildProgress | null;
+  tab: string; busy: boolean; error: string; statusError: string; notice: string;
+  numbers: Record<string, string>; query: string; threshold: string; result: MemorySearchDebug | null;
+  selected: string[]; from: string; to: string; clearFailed: boolean;
+}
+
+/** Edits owner-scoped settings and controls durable jobs without a browser form. */
+export function renderMemorySettings(ctx: ComposeDslContext, target: MemoryTarget, close: () => void, key: string): ComposeNode {
+  const { state, live, update } = uiState<SettingsState>(ctx, key, { settings: null, config: null, listing: null, queue: null, progress: null, tab: "automatic", busy: false, error: "", statusError: "", notice: "", numbers: {}, query: "", threshold: "0", result: null, selected: [], from: "", to: "", clearFailed: false });
+  const ui = nativeUi(ctx, !state.busy), ownerKey = target.ownerKey;
+  const alive = ctx.useRef(key + ":alive", true);
+  /** Reads status without replacing active settings drafts or stealing field focus. */
+  async function status(): Promise<void> {
+    const [queue, progress] = await Promise.all([uiRequest({ action: "readMemoryAutoSaveStatus", ownerKey }), uiRequest({ action: "readMemoryRebuildProgress", ownerKey })]);
+    if (alive.current) update({ queue, progress, statusError: "" });
+  }
+  /** Serializes mutations while retaining explicit errors and all unsaved inputs. */
+  async function act(operation: () => Promise<void>): Promise<void> {
+    if (live.current.busy || !alive.current) return;
+    update({ busy: true, error: "", notice: "" });
+    try { await operation(); } catch (error) { if (alive.current) update({ error: String(error) }); }
+    finally { if (alive.current) update({ busy: false }); }
+  }
+  /** Loads complete settings before enabling saves; read failures never create defaults. */
+  async function load(): Promise<void> {
+    await act(async () => {
+      const [settings, config, listing, queue, progress] = await Promise.all([
+        uiRequest({ action: "readMemorySettings", ownerKey }), uiRequest({ action: "readMemorySearchConfig", ownerKey }), uiRequest({ action: "listMemoryChats", ownerKey }), uiRequest({ action: "readMemoryAutoSaveStatus", ownerKey }), uiRequest({ action: "readMemoryRebuildProgress", ownerKey }),
+      ]);
+      assertMemorySettings(settings); assertSearchConfig(config);
+      if (!alive.current) return;
+      update({ settings, config, listing, queue, progress, numbers: {
+        interval: String(settings.autoSaveIntervalMinutes), embeddingBatch: String(settings.cloudEmbeddingBatchSize), rebuildWindow: String(settings.rebuildWindowMessageCount),
+        keywordWeight: String(config.keywordWeight), tagWeight: String(config.tagWeight), vectorWeight: String(config.vectorWeight), edgeWeight: String(config.edgeWeight),
+      } });
+    });
+  }
+  ctx.useEffect(key + ":poll", () => {
+    alive.current = true;
+    let stopped = false, timer: ReturnType<typeof setTimeout>;
+    /** Polls only while this exact settings page remains composed. */
+    async function tick(): Promise<void> {
+      try { if (!stopped && !live.current.busy && live.current.settings !== null) await status(); }
+      catch (error) { if (!stopped) update({ statusError: format("failedToReadStatus", String(error)) }); }
+      finally { if (!stopped) timer = setTimeout(tick, 3000); }
+    }
+    timer = setTimeout(tick, 3000);
+    return () => { stopped = true; alive.current = false; clearTimeout(timer); };
+  }, []);
+  /** Patches only an authoritative settings draft that has finished loading. */
+  function settingsChange(patch: Partial<MemorySettings>): void { if (live.current.settings !== null && !live.current.busy) update({ settings: { ...live.current.settings, ...patch } }); }
+  /** Preserves numeric text until a validated search or save is submitted. */
+  function numberChange(name: string, value: string): void { update({ numbers: { ...live.current.numbers, [name]: value } }); }
+  /** Validates all configured search weights using the existing domain contract. */
+  function configDraft(): MemorySearchConfig {
+    if (live.current.config === null) throw new Error("检索设置尚未读取成功");
+    const draft = { ...live.current.config };
+    for (const name of ["keywordWeight", "tagWeight", "vectorWeight", "edgeWeight"] as const) draft[name] = uiNumber(live.current.numbers[name], name, 0);
+    assertSearchConfig(draft); return draft;
+  }
+  /** Uses the same validated window value for settings saves and rebuild submissions. */
+  function rebuildWindow(): number {
+    return uiNumber(live.current.numbers.rebuildWindow, "窗口消息数", MEMORY_REBUILD_WINDOW_RANGE.min, MEMORY_REBUILD_WINDOW_RANGE.max, true);
+  }
+  /** Saves settings and search configuration through the existing atomic owner operation. */
+  async function save(): Promise<void> {
+    await act(async () => {
+      if (live.current.settings === null) throw new Error("记忆设置尚未读取成功");
+      const settings = {
+        ...live.current.settings,
+        autoSaveIntervalMinutes: uiNumber(live.current.numbers.interval, "检查间隔", 1, 30, true),
+        cloudEmbeddingBatchSize: uiNumber(live.current.numbers.embeddingBatch, "Embedding 每批条数", 1, Number.MAX_SAFE_INTEGER, true),
+        rebuildWindowMessageCount: rebuildWindow(),
+      }, config = configDraft();
+      assertMemorySettings(settings);
+      const result = await uiRequest({ action: "writeMemoryOwnerSettings", ownerKey, settings, config });
+      if (alive.current) update({ settings: result.settings, config: result.config, notice: text("settingsSaved") });
+      await status();
+    });
+  }
+  const children: ComposeNode[] = [ui.text(format("memoryStore2", ownerKey))];
+  if (state.error !== "") children.push(ctx.UI.Text({ key: "memory-settings-error", text: state.error, color: ctx.MaterialTheme.colorScheme.error }));
+  if (state.statusError !== "") children.push(ui.text(state.statusError));
+  if (state.notice !== "") children.push(ui.text(state.notice));
+  const settings = state.settings, config = state.config;
+  if (settings === null || config === null || state.listing === null) children.push(ui.text(state.busy ? (text("loadingMemorySettings")) : (text("memorySettingsCouldNotBeLoaded"))), ui.button("memory-settings-retry", text("retry"), load));
+  else {
+
+    if (state.listing.missingChatIds.length > 0) children.push(ui.text(format("chatBindingsAreStaleAutomaticExtractionAndHistoryRebuildWillSkip", state.listing.missingChatIds.length)), ui.button("memory-prune-bindings", text("cleanUpStaleBindings"), () => act(async () => { const result = await uiRequest({ action: "pruneMissingChatBindings", ownerKey }); const listing = await uiRequest({ action: "listMemoryChats", ownerKey }); if (alive.current) update({ listing, notice: format("removedChatBindingsAndExtractionCandidates", result.removedChatIds.length, result.removedCandidateIds.length) }); })));
+    if (state.tab === "automatic") {
+      const queue = state.queue;
+      if (queue !== null) {
+        children.push(ui.text(format("pendingChatsProcessingFailed", queue.pendingCandidates, queue.pendingChats, queue.processingCandidates, queue.failedCandidates)), ui.text(queue.nextRunAtMs === 0 ? (text("noNextCheckScheduled")) : (format("nextCheckInAboutMin", queue.minutesUntilNextRun))));
+        if (queue.lastError !== "") children.push(ui.text(format("extractionFailed", queue.lastError)));
+        if (queue.failedCandidates > 0) children.push(ui.actions([
+          ui.button("memory-retry-failed", text("retryFailedCandidates2"), () => act(async () => { const result = await uiRequest({ action: "retryFailedCandidates", ownerKey }); if (alive.current) update({ notice: format("requeuedFailedCandidates", result.retried) }); await status(); })),
+          ui.button("memory-clear-failed", state.clearFailed ? (text("confirmClearingFailureRecords")) : (text("clearFailureRecords")), () => state.clearFailed ? act(async () => { const result = await uiRequest({ action: "clearFailedCandidates", ownerKey }); if (alive.current) update({ clearFailed: false, notice: format("clearedFailureRecords", result.cleared) }); await status(); }) : update({ clearFailed: true })),
+          ...(state.clearFailed ? [ui.button("memory-clear-failed-cancel", text("cancelClearing"), () => update({ clearFailed: false }))] : []),
+        ]));
+      }
+      children.push(ui.text(text("extractionRunsAutomaticallyAfterAtLeast5CandidatesAccumulateClea")), ui.field("memory-interval", text("checkInterval130Min"), state.numbers.interval, value => numberChange("interval", value)), ui.field("memory-extraction-rules", text("customMemoryExtractionRules"), settings.memoryExtractionCustomRules, memoryExtractionCustomRules => settingsChange({ memoryExtractionCustomRules }), 5), ui.toggle("memory-profile-auto", text("autoUpdateUserMd"), settings.profileAutoUpdateEnabled, profileAutoUpdateEnabled => settingsChange({ profileAutoUpdateEnabled })), ui.toggle("memory-profile-locked", text("lockUserMdAgainstModelOverwrites"), settings.profileAutoUpdateLocked, profileAutoUpdateLocked => settingsChange({ profileAutoUpdateLocked })));
+    } else if (state.tab === "search") {
+
+      for (const [name, label] of [["keywordWeight", text("keywordWeight")], ["tagWeight", text("tagWeight")], ["vectorWeight", text("vectorWeight")], ["edgeWeight", text("linkWeight")]] as const) children.push(ui.field("memory-" + name, label, state.numbers[name], value => numberChange(name, value)));
+      children.push(ui.toggle("memory-embedding", text("cloudEmbedding"), settings.cloudEmbeddingEnabled, cloudEmbeddingEnabled => settingsChange({ cloudEmbeddingEnabled })));
+      if (settings.cloudEmbeddingEnabled) children.push(
+        ui.text(text("searchTextAndMemoryTextAreSentToTheConfiguredServiceAfterChangin")),
+        ui.field("memory-embedding-endpoint", text("fullEmbeddingRequestUrl"), settings.cloudEmbeddingEndpoint, cloudEmbeddingEndpoint => settingsChange({ cloudEmbeddingEndpoint })),
+        ui.field("memory-embedding-model", text("embeddingModel"), settings.cloudEmbeddingModel, cloudEmbeddingModel => settingsChange({ cloudEmbeddingModel })),
+        ui.field("memory-embedding-batch", text("embeddingBatchSize"), state.numbers.embeddingBatch, value => numberChange("embeddingBatch", value)),
+        ctx.UI.TextField({ key: "memory-embedding-key", label: "API Key", value: settings.cloudEmbeddingApiKey, enabled: !state.busy, isPassword: true, fillMaxWidth: true, onValueChange: cloudEmbeddingApiKey => settingsChange({ cloudEmbeddingApiKey }) }),
+        ui.button("memory-embedding-rebuild", text("rebuildEmbeddingsWithSavedSettings"), () => act(async () => {
+          const count = await uiRequest({ action: "rebuildMemoryEmbeddings", ownerKey });
+          if (alive.current) update({ notice: format("rebuiltEmbeddingsForMemories", count) });
+        })),
+      );
+      children.push(ui.text(text("retrievalDebug"), true), ui.field("memory-debug-query", text("query"), state.query, query => update({ query })), ui.field("memory-debug-threshold", text("relevanceThreshold01"), state.threshold, threshold => update({ threshold })), ui.text(text("runsARealRetrievalWithTheCurrentWeightsWithoutSavingThemVectorRe")), ui.button("memory-debug-search", text("searchWithCurrentWeights"), () => act(async () => { const result = await uiRequest({ action: "searchMemoryDebug", ownerKey, query: live.current.query, config: configDraft(), relevanceThreshold: uiNumber(live.current.threshold, "相关性阈值", 0, 1) }); if (alive.current) update({ result }); })));
+      if (state.result !== null) { children.push(ui.text(format("scopeHits", state.result.memoriesInScopeCount, state.result.candidates.filter(hit => hit.passedThreshold).length))); for (const hit of state.result.candidates) children.push(ui.card("memory-hit:" + hit.memory.uuid, hit.memory.title, format("memoryHitScores", hit.score.toFixed(4), hit.passedThreshold ? text("hitPassedThreshold") : text("hitBelowThreshold"), hit.keywordScore.toFixed(4), hit.tagScore.toFixed(4), hit.vectorScore.toFixed(4), hit.edgeScore.toFixed(4)), [])); }
+    } else {
+      const progress = state.progress, running = progress !== null && (progress.status === "preparing" || progress.status === "running");
+      children.push(ui.text(text("rebuildMemoriesFromChatHistoryAppendOrUpdateWhileKeepingExisting")), ui.field("memory-rebuild-window", text("windowMessageCount848"), state.numbers.rebuildWindow, value => numberChange("rebuildWindow", value)), ui.field("memory-rebuild-from", text("startDateYyyyMmDdOptional"), state.from, from => update({ from })), ui.field("memory-rebuild-to", text("endDateYyyyMmDdOptional"), state.to, to => update({ to })));
+      for (const chat of state.listing.chats) children.push(ctx.UI.Row({ key: "memory-rebuild-chat:" + chat.id, fillMaxWidth: true, spacing: 8, verticalAlignment: "center" }, [ctx.UI.Checkbox({ key: "memory-rebuild-check:" + chat.id, checked: state.selected.includes(chat.id), enabled: !state.busy && !running, onCheckedChange: checked => update({ selected: checked ? [...new Set([...live.current.selected, chat.id])] : live.current.selected.filter(id => id !== chat.id) }) }), ctx.UI.Column({ weight: 1, spacing: 4 }, [ui.text(chat.title), ui.text(format("messages2", chat.messageCount))])]));
+      if (state.listing.chats.length === 0) children.push(ui.text(text("noChatsAreBoundToThisMemoryStoreYet")));
+      children.push(ui.actions([ui.button("memory-rebuild-start", text("startRebuild"), () => act(async () => { const value = live.current, fromInclusive = uiDate(value.from, false), toInclusive = uiDate(value.to, true); if (fromInclusive !== null && toInclusive !== null && fromInclusive > toInclusive) throw new Error("开始日期不能晚于结束日期"); const result = await uiRequest({ action: "startMemoryRebuild", ownerKey, rebuild: { chatIds: [...value.selected], windowMessageCount: rebuildWindow(), fromInclusive, toInclusive } }); if (alive.current) update({ progress: result, notice: text("backgroundRebuildSubmitted") }); }), !running && state.selected.length > 0), ui.button("memory-rebuild-cancel", text("cancelRebuild"), () => act(async () => { const progress = await uiRequest({ action: "cancelMemoryRebuild", ownerKey }); if (alive.current) update({ progress }); }), running), ui.button("memory-status-refresh", text("refreshStatus"), () => act(status))]));
+      if (progress !== null) { const labels: Record<string, string> = { idle: text("notStarted"), preparing: text("preparing"), running: text("rebuilding"), completed: text("completed"), cancelled: text("cancelled"), failed: text("failed2") }; children.push(ui.text(format("chatsWindowsFailed", labels[progress.status] ?? progress.status, progress.completedChats, progress.totalChats, progress.completedWindows, progress.totalWindows, progress.failedWindows)), ui.text(format("processedSourceMessages", progress.processedSourceMessages, progress.totalSourceMessages, progress.currentChatTitle))); if (progress.lastError !== "") children.push(ui.text(progress.lastError)); }
+    }
+
+  }
+  const tabs = [{ id: "automatic", label: text("automaticExtraction") }, { id: "search", label: text("retrieval") }, { id: "rebuild", label: text("historyRebuild") }];
+  return ui.dialog("memory-settings-root", target.name + (text("memorySettings2")), ctx.UI.Column({ fillMaxSize: true }, [
+    ctx.UI.PrimaryTabRow({ key: "memory-settings-tabs", fillMaxWidth: true, selectedTabIndex: tabs.findIndex(tab => tab.id === state.tab), tabs: tabs.map(tab => ctx.UI.Tab({ key: "memory-settings-tabs:" + tab.id, selected: state.tab === tab.id, enabled: !state.busy, onClick: () => update({ tab: tab.id }) }, ctx.UI.Text({ text: tab.label, style: "titleSmall" }))) }),
+    ui.list("memory-settings-body", children),
+  ]), [ui.button("memory-settings-back", text("close"), close), ...(settings !== null && config !== null && state.listing !== null ? [ui.primary("memory-settings-save", text("save"), save)] : [])], close, "large", load);
+}

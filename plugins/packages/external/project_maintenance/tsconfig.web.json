@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "target": "es2020",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": ["es2020", "dom"],
+    "jsx": "react-jsx",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["web/**/*.ts", "web/**/*.tsx", "../../../types/v201/index.d.ts", "../../../types/v201/quickjs-runtime.d.ts"]
+}

@@ -1,0 +1,53 @@
+[package]
+name = "operit-store"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = true
+description = "Persistence stores, repositories, and synchronization primitives for Operit."
+readme = "README.md"
+repository = "https://github.com/AAswordman/Operit2"
+documentation = "https://docs.rs/operit-store"
+
+[features]
+default = ["full"]
+# The same node identity, Preferences and network-policy records on embedded hosts.
+node-state = []
+# Business replication requires a Host SQLite transaction database. Endpoints
+# keep authority in their bounded node-local projection and need no SQL engine.
+sqlite-journal = []
+full = ["node-state", "sqlite-journal", "dep:operit-model", "dep:regex", "dep:jieba-rs", "dep:turso_parser", "operit-util/full"]
+
+[dependencies]
+base64.workspace = true
+chacha20poly1305 = "0.10"
+chrono.workspace = true
+getrandom = "0.2"
+operit-host-api = { version = "0.1.0", path = "../../foundation/host-api" }
+operit-model = { version = "2.0.0-preview.17", path = "../../foundation/model", optional = true }
+operit-util = { version = "2.0.0-preview.17", path = "../../foundation/util", default-features = false }
+operit-vfs = { version = "0.1.0", path = "../../foundation/vfs" }
+ignore = "0.4"
+regex = { workspace = true, optional = true }
+jieba-rs = { version = "=0.8.1", optional = true }
+serde.workspace = true
+serde_bytes = "0.11"
+serde_json = { workspace = true, features = ["raw_value"] }
+turso_parser = { version = "0.8.3", default-features = false, optional = true }
+sha2.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+operit-host-native-scheduler = { path = "../../../../hosts/common/operit-host-native-scheduler", default-features = false }
+image.workspace = true
+operit-host-native-storage = { path = "../../../../hosts/common/operit-host-native-storage" }
+rusqlite.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+js-sys = "0.3"
+
+# sha2-asm's ARM assembly supports ELF and Mach-O, while Windows requires COFF.
+[target.'cfg(all(target_arch = "aarch64", not(target_os = "windows")))'.dependencies]
+sha2 = { workspace = true, features = ["asm"] }

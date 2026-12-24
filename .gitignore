@@ -1,0 +1,237 @@
+# Operating system
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor and IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+*.swp
+*.swo
+*.bak
+*.orig
+.history/
+
+# Local environment and secrets
+.venv/
+.env
+.env.*
+!.env.example
+*.local
+**/__pycache__/
+
+# Dart, Flutter, and Pub
+**/.dart_tool/
+**/.packages
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/.pub-cache/
+**/.pub/
+**/build/
+**/.build/
+**/coverage/
+**/doc/api/
+**/flutter_export_environment.sh
+**/ephemeral/
+**/.plugin_symlinks/
+**/operitapp.*.symbols
+**/operitapp.*.map.json
+
+# Flutter platform build outputs
+**/android/.gradle/
+**/android/local.properties
+**/android/app/debug/
+**/android/app/profile/
+**/android/app/release/
+.kotlin
+**/ios/Flutter/.last_build_id
+**/ios/Flutter/flutter_export_environment.sh
+**/ios/Pods/
+**/ios/.symlinks/
+**/ios/Runner.xcworkspace/xcuserdata/
+**/ios/Runner.xcodeproj/project.xcworkspace/xcuserdata/
+**/ios/Runner.xcodeproj/xcuserdata/
+**/ios/Flutter/Generated.xcconfig
+**/macos/Flutter/ephemeral/
+**/macos/Pods/
+**/macos/Runner.xcworkspace/xcuserdata/
+**/macos/Runner.xcodeproj/project.xcworkspace/xcuserdata/
+**/macos/Runner.xcodeproj/xcuserdata/
+**/linux/flutter/ephemeral/
+**/windows/flutter/ephemeral/
+
+# Android and Gradle
+.gradle/
+**/.gradle/
+**/gradle-app.setting
+**/captures/
+**/outputs/
+**/.cxx/
+**/.hvigor/
+**/.cxxcache/
+**/local.properties
+**/android/app/src/main/jniLibs/**/*.so
+apps/flutter/app/android/app/src/main/assets/android-runtime/
+
+# Apple tooling
+DerivedData/
+*.xcuserstate
+*.xcscmblueprint
+apps/flutter/app/apple/Frameworks/
+apps/flutter/app/apple/downloads/
+apps/flutter/app/apple/.sherpa-staging/
+apps/flutter/app/apple/.ios-native-runtime-staging/
+apps/flutter/app/ios/Runner/python/
+
+# Rust
+target/
+
+# Compiled WebAssembly and object files
+*.wasm
+!plugins/packages/external/wechat/resources/silk-decoder.wasm
+!tools/tests/fixtures/wasm/memory.wasm
+*.o
+
+# ESP32 / ESP-IDF build outputs
+edge/boards/esp32/.embuild/
+**/.embuild/
+edge/boards/esp32/sdkconfig
+edge/boards/esp32/sdkconfig.old
+edge/boards/esp32/bootloader.bin
+edge/boards/esp32/partition-table.bin
+edge/boards/esp32/partitions.bin
+edge/boards/esp32/*.elf
+edge/boards/esp32/*.bin
+/bootloader.bin
+/partition-table.bin
+
+# Generated core proxy artifacts
+core/generated/
+apps/flutter/app/lib/core/proxy/generated/
+
+# Flutter-generated build output
+apps/flutter/app/build/web
+apps/flutter/app/build/web/
+
+# Local dependency extraction/package scratch
+package/
+!apps/android-module/package/
+!apps/android-module/package/**
+
+# Go
+go.work.sum
+*.test
+*.out
+coverage.out
+
+# Node and plugin SDK tooling
+node_modules/
+**/node_modules/
+**/dist/
+**/.turbo/
+**/.vite/
+**/.rollup.cache/
+**/npm-debug.log*
+**/yarn-debug.log*
+**/yarn-error.log*
+**/pnpm-debug.log*
+
+# Operit2 local runtime data
+.operit/
+.operit2/
+runtime-data/
+workspace-data/
+local-data/
+cache/
+tmp/
+
+# Runtime tool downloads and generated files
+tools/runtime/android/*
+!tools/runtime/android/*.md
+!tools/runtime/android/*.ps1
+!tools/runtime/android/*.sh
+!tools/runtime/android/patches/
+!tools/runtime/android/patches/*.patch
+tools/runtime/ios/ish/*
+!tools/runtime/ios/ish/*.md
+!tools/runtime/ios/ish/*.py
+!tools/runtime/ios/ish/*.sh
+!tools/runtime/ios/ish/patches/
+!tools/runtime/ios/ish/patches/*.patch
+tools/runtime/ios/native/sources/
+tools/runtime/ohos/downloads/
+tools/runtime/ohos/sources/
+tools/runtime/web/.wrangler/
+apps/flutter/app/apple/ish-build/
+apps/flutter/app/ios/Runner/ish-root.tar.gz
+apps/flutter/app/ohos/entry/hnp/
+apps/flutter/app/ohos/entry/libs/
+apps/flutter/app/ohos/entry/src/main/resources/rawfile/ohos-vroot/
+apps/flutter/app/ohos/entry/src/main/resources/rawfile/ohos-linux/
+
+# Plugin packaging outputs
+plugins/packages/external/edge_esp32_pet/resources/cat-*.esp
+plugins/packages/buildin/character_cards/resources/character-memory.html
+plugins/packages/buildin/workflow/resources/workflow.html
+plugins/packages/external/music_studio/resources/studio.html
+plugins/packages/external/project_maintenance/resources/control.html
+plugins/packages/external/music_studio/web/audio/generated/
+plugins/**/*.toolpkg
+core/crates/runtime/application/assets/plugins/buildin/**/*.toolpkg
+core/crates/runtime/application/assets/plugins/external/*.toolpkg
+core/crates/runtime/application/assets/plugins/buildin/**/*.js
+core/crates/runtime/application/assets/plugins/buildin/
+core/crates/runtime/application/assets/plugins/external/
+core/crates/runtime/application/assets/models_dev/
+plugins/**/build/
+plugins/**/out/
+plugins/**/.cache/
+plugins/**/.temp/
+plugins/**/*.pack.log
+plugins/**/.sync_state.json
+plugins/**/.sync_hot_reload_state.json
+
+# Archives generated during local packaging
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+
+# Local build tool caches
+.ci-tools/
+tools/release/bases/
+
+# Generated Link benchmark reports
+tools/benchmarks/link-perf/reports/*.json
+
+AGENTS.md
+.codex*
+.zcodeignore
+.zcode/*
+
+# Local ESP32 Edge pairing secret
+edge/boards/esp32/.edge-token
+artifacts/*
+apps/flutter/app/web/runtime/generated/*
+# Developer-local Flutter macOS signing identity (never includes a private key).
+apps/flutter/app/macos/Runner/Configs/Signing.local.xcconfig
+apps/flutter/app/ios/Flutter/DebugSigning.local.xcconfig
+
+# Build-owned Flutter engine font resources
+apps/flutter/app/web/fonts/
+tools/apps/external/theme-studio/preview/web/fonts/
+.playwright-mcp
+output
