@@ -1,0 +1,41 @@
+name: Apple Release Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      products:
+        description: "macOS products to build"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - "app"
+          - "cli"
+          - "all"
+      macos_distribution:
+        description: "macOS app distribution (ignored for CLI-only builds)"
+        required: false
+        default: "sandbox"
+        type: choice
+        options:
+          - "sandbox"
+          - "unsandbox"
+      include_ios:
+        description: "Build unsigned iOS app"
+        required: false
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+
+jobs:
+  macos:
+    uses: ./.github/workflows/macos-flutter-build.yml
+    with:
+      products: ${{ inputs.products }}
+      distribution: ${{ inputs.macos_distribution }}
+
+  ios:
+    if: inputs.include_ios == 'true' && inputs.products != 'cli'
+    uses: ./.github/workflows/ios-flutter-build.yml
