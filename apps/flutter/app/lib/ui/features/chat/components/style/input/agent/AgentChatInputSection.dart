@@ -168,6 +168,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
   List<core_proxy.ProviderProfile> _modelProfiles = const [];
   bool _draggingFiles = false;
   bool _inputExpanded = false;
+  bool _hasDraftText = false;
   String _modelLabel =
       AppLocalizationContext.current.uiAgentChatInputSectionMessage;
   String _modelProviderTypeId = '';
@@ -178,6 +179,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _hasDraftText = widget.controller.text.trim().isNotEmpty;
     widget.controller.addListener(_handleInputChanged);
     _watchCurrentModelLabel();
     PluginHotReload.revision.addListener(_requestModelRefresh);
@@ -210,14 +212,21 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     }
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_handleInputChanged);
+      _hasDraftText = widget.controller.text.trim().isNotEmpty;
       widget.controller.addListener(_handleInputChanged);
     }
   }
 
   void _handleInputChanged() {
-    if (mounted) {
-      setState(() {});
+    if (!mounted) {
+      return;
     }
+    final hasDraftText = widget.controller.text.trim().isNotEmpty;
+    if (hasDraftText == _hasDraftText) {
+      return;
+    }
+    _hasDraftText = hasDraftText;
+    setState(() {});
   }
 
   @override

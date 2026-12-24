@@ -155,6 +155,13 @@ class _ApplicationZoomHostState extends State<ApplicationZoomHost> {
   Widget build(BuildContext context) {
     final mediaQuery = MediaQuery.of(context);
     final zoom = widget.zoom;
+    if (zoom == 1.0) {
+      return ApplicationZoomScope(
+        zoom: zoom,
+        onZoomChanged: widget.onZoomChanged,
+        child: WebViewScaleScope(scale: zoom, child: widget.child),
+      );
+    }
     final zoomedSize = mediaQuery.size / zoom;
     return ApplicationZoomScope(
       zoom: zoom,

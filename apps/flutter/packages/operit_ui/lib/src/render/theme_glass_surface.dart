@@ -168,12 +168,15 @@ class ThemeGlassSurface extends StatelessWidget {
     if (!clip) {
       return child;
     }
+    if (borderRadius == BorderRadius.zero) {
+      return ClipRect(child: child);
+    }
     return ClipRRect(borderRadius: borderRadius, child: child);
   }
 
   /// Bounds the blur region even when rounded content clipping is disabled.
   Widget _clipBackdrop(Widget child) {
-    if (!clip) {
+    if (!clip || borderRadius == BorderRadius.zero) {
       return ClipRect(child: child);
     }
     return ClipRRect(borderRadius: borderRadius, child: child);

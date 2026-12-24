@@ -434,7 +434,7 @@ class _ChatAreaState extends State<ChatArea>
             _viewportHeight = viewportHeight;
             _scheduleViewportResizeUpdate();
           }
-          return viewport;
+          return RepaintBoundary(child: viewport);
         },
       ),
     );

@@ -134,12 +134,14 @@ class _ClassicChatInputSectionState extends State<ClassicChatInputSection>
   OverlayEntry? _attachmentPopupEntry;
   bool _draggingFiles = false;
   bool _inputExpanded = false;
+  bool _hasDraftText = false;
 
   /// Starts input listeners and observes viewport metric changes.
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _hasDraftText = widget.controller.text.trim().isNotEmpty;
     widget.controller.addListener(_handleInputChanged);
   }
 
@@ -154,15 +156,22 @@ class _ClassicChatInputSectionState extends State<ClassicChatInputSection>
     }
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_handleInputChanged);
+      _hasDraftText = widget.controller.text.trim().isNotEmpty;
       widget.controller.addListener(_handleInputChanged);
     }
   }
 
   /// Refreshes action button state after text changes.
   void _handleInputChanged() {
-    if (mounted) {
-      setState(() {});
+    if (!mounted) {
+      return;
     }
+    final hasDraftText = widget.controller.text.trim().isNotEmpty;
+    if (hasDraftText == _hasDraftText) {
+      return;
+    }
+    _hasDraftText = hasDraftText;
+    setState(() {});
   }
 
   /// Rebuilds open popups after the viewport finishes relayout.
