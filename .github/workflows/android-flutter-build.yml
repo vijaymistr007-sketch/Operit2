@@ -100,6 +100,21 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Install Android CMake
+        shell: pwsh
+        run: |
+          $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { $env:ANDROID_SDK_ROOT }
+          $candidates = @(
+            (Join-Path $sdk "cmdline-tools/latest/bin/sdkmanager.bat"),
+            (Join-Path $sdk "cmdline-tools/bin/sdkmanager.bat"),
+            (Join-Path $sdk "tools/bin/sdkmanager.bat")
+          )
+          $sdkmanager = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $sdkmanager) {
+            throw "sdkmanager not found under $sdk"
+          }
+          & $sdkmanager "cmake;3.22.1"
+
       - name: Install FVM
         shell: pwsh
         run: |
