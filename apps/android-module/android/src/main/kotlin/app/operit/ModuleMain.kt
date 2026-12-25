@@ -2,6 +2,7 @@ package app.operit
 
 import android.os.Process
 import java.io.File
+import java.util.zip.ZipFile
 import kotlin.system.exitProcess
 
 /** Boots the shared Core library in an Android process owned by the privileged Host deployment. */
@@ -16,6 +17,19 @@ object ModuleMain {
             check(deployment.isDirectory) { "Android Host deployment directory is missing" }
             val library = File(deployment, "system/app/Operit/lib/arm64/liboperit_flutter_bridge.so")
             check(library.isFile) { "Shared Android Host library is missing" }
+            // The native host extracts the full image only on the first boot.
+            val host = File(arguments[1], "users/0/host")
+            if (File(host, "rootfs.sha256").isFile) {
+                check(host.isAbsolute && host.canonicalFile == host) { "Invalid module host path: $host" }
+                val expected = ZipFile(File(deployment, "system/app/Operit/Operit.apk")).use { apk ->
+                    val entry = requireNotNull(apk.getEntry("assets/android-runtime/arm64-v8a/codex.sha256"))
+                    apk.getInputStream(entry).bufferedReader().use { it.readText().trim() }
+                }
+                val busybox = File(library.parentFile, "liboperit_busybox.so")
+                AndroidRuntimeAssets.ensureCodex(File(host, "rootfs"), busybox, expected) {
+                    File(deployment, "runtime/assets/rootfs.tar.gz")
+                }
+            }
             System.load(library.absolutePath)
             runRuntime(deployment.path, arguments[1], arguments[2], arguments[3], arguments[4].toInt())
         } catch (error: Throwable) {

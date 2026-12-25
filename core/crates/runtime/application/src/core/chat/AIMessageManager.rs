@@ -70,6 +70,7 @@ pub struct BuildUserMessageContentRequest {
 
 pub struct SendMessageRequest<'a> {
     pub cancellationToken: MessageCancellationToken,
+    pub persistTurn: bool,
     pub chatConfiguration: ChatConfigurationResult,
     pub enhancedAiService: &'a mut EnhancedAIService,
     pub guidanceInbox: Option<ChatGuidanceInbox>,
@@ -434,6 +435,7 @@ impl AIMessageManager {
 
         let mut options = SendMessageOptions::new();
         options.cancellationToken = Some(cancellationToken.clone());
+        options.persistTurn = request.persistTurn;
         options.guidanceInbox = request.guidanceInbox;
         options.message = request.messageContent;
         options.chatId = request.chatId;

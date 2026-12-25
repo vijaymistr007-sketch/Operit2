@@ -73,7 +73,7 @@ impl SummarySendPolicy {
         checkBeforeSend: bool,
         isBackgroundSend: bool,
     ) -> Self {
-        let enabled = settings.enableSummary && turnOptions.persistTurn;
+        let enabled = !cfg!(target_os = "android") && settings.enableSummary && turnOptions.persistTurn;
         Self {
             tokenUsageThreshold: if enabled {
                 settings.tokenThresholdRatio()
@@ -917,6 +917,7 @@ impl MessageCoordinationDelegate {
     pub(crate) async fn checkSummaryAfterReply(
         &mut self, service: &mut EnhancedAIService, chatId: String, participantId: String,
     ) {
+        if cfg!(target_os = "android") { return; }
         if let Err(error) = self.summarizeAfterReply(service, chatId, participantId).await {
             Self::reportSummaryFailure(&mut self.messageProcessingDelegate, &error);
         }

@@ -2228,6 +2228,7 @@ impl MessageProcessingDelegate {
                 .map_err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed)?;
             let stream = AIMessageManager::sendMessage(AIMessageSendRequest {
             cancellationToken,
+            persistTurn: request.turnOptions.persistTurn,
             chatConfiguration: configuration.clone(),
             enhancedAiService: request.enhancedAiService,
             guidanceInbox: guidanceInbox.clone(),

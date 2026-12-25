@@ -604,10 +604,15 @@ val verifyOperitAndroidRuntimeArtifacts = tasks.register("verifyOperitAndroidRun
             val assetDirectory = project.layout.projectDirectory
                 .dir("src/main/assets/android-runtime/${target.abi}")
                 .asFile
+            val requiredAssets = if (target.abi == "arm64-v8a") {
+                requiredOperitAndroidRuntimeAssets + "codex.sha256"
+            } else {
+                requiredOperitAndroidRuntimeAssets
+            }
             requiredOperitAndroidRuntimeLibraries
                 .map { libraryName -> libraryDirectory.resolve(libraryName) }
                 .plus(
-                    requiredOperitAndroidRuntimeAssets.map { assetName ->
+                    requiredAssets.map { assetName ->
                         assetDirectory.resolve(assetName)
                     },
                 )

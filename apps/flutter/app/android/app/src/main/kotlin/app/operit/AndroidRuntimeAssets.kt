@@ -8,6 +8,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import java.io.File
+import java.security.MessageDigest
 import java.util.UUID
 
 data class AndroidRuntimePaths(
@@ -79,6 +80,16 @@ object AndroidRuntimeAssets {
             installedShaFile.writeText(packagedSha)
         } else {
             Log.i(TAG, "runtime rootfs already installed elapsedMs=" + (System.currentTimeMillis() - startedAtMillis))
+        }
+
+        if (abi == "arm64-v8a") {
+            val expected = readAssetText(context, "$runtimeAssetsDirectory/$abi/codex.sha256").trim()
+            ensureCodex(rootfsDir, nativeBusybox, expected) { staging ->
+                // The cached archive may belong to a previous APK.
+                File(staging, "rootfs.tar.gz").also {
+                    copyAsset(context, "$runtimeAssetsDirectory/$abi/rootfs.tar.gz.bin", it)
+                }
+            }
         }
 
         ensureRootfsAbsolutePath(rootfsDir, context.filesDir.absolutePath)
@@ -158,6 +169,54 @@ object AndroidRuntimeAssets {
                 input.copyTo(output)
             }
         }
+    }
+
+    internal fun ensureCodex(rootfs: File, nativeBusybox: File, expected: String, archive: (File) -> File) {
+        require(expected.matches(Regex("[0-9a-f]{64}"))) { "Invalid Codex SHA-256" }
+        val path = "usr/local/bin/codex"
+        val executableMode = 0b111_101_101
+        val target = File(rootfs, path)
+        check(OsConstants.S_ISDIR(Os.lstat(rootfs.path).st_mode)) { "Invalid rootfs: $rootfs" }
+        var directory = rootfs
+        for (name in path.substringBeforeLast('/').split('/')) {
+            directory = File(directory, name)
+            if (lstatIfPresent(directory.path) == null) directory.mkdir()
+            check(OsConstants.S_ISDIR(Os.lstat(directory.path).st_mode)) { "Invalid Codex directory: $directory" }
+        }
+        val mode = lstatIfPresent(target.path)?.st_mode
+        if (mode != null && OsConstants.S_ISREG(mode) && (mode and 0xfff) == executableMode &&
+            target.canRead() && sha256(target) == expected) {
+            return
+        }
+
+        val staging = File(rootfs.parentFile, "codex-installing-${UUID.randomUUID()}")
+        check(staging.mkdir()) { "Could not stage Codex at $staging" }
+        try {
+            val busybox = File(staging, "busybox")
+            createExecutableLink(nativeBusybox, busybox)
+            runBusybox(busybox, listOf("tar", "-xzf", archive(staging).path, "-C", staging.path, "./$path"))
+            val binary = File(staging, path)
+            check(OsConstants.S_ISREG(Os.lstat(binary.path).st_mode) && sha256(binary) == expected) {
+                "Codex SHA-256 mismatch"
+            }
+            Os.chmod(binary.path, executableMode)
+            Os.rename(binary.path, target.path)
+        } finally {
+            staging.deleteRecursively()
+        }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { source ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = source.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun ensureRootfsAbsolutePath(rootfsDir: File, absolutePath: String) {

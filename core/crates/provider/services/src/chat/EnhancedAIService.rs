@@ -66,6 +66,10 @@ use operit_vfs::VisualFileSystem::VisualFileSystem;
 
 const TAG: &str = "EnhancedAIService";
 
+#[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
+#[path = "codex/mod.rs"]
+mod codex;
+
 /// Carries the finalized result of one tool or warning round to the next model request.
 struct ToolResultContinuation {
     results: Vec<ToolResult>,
@@ -108,6 +112,8 @@ pub struct EnhancedAISharedState {
     pub pendingRouteChange: Option<RouteChangeIntent>,
     /// Prepared history is reusable only after the application commits its source messages.
     pub conversation_contexts: ConversationContextCache,
+    #[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
+    pending_codex: Option<codex::PendingThread>,
 }
 
 /// Display metadata captured from the resolved model configuration for one turn.
@@ -158,6 +164,8 @@ impl EnhancedAISharedState {
     fn beginTurn(&mut self, config: &ResolvedModelConfig, providerModel: String) {
         self.setRequestModel(config, providerModel);
         self.last_reply_content = None;
+        #[cfg(any(target_os = "android", all(test, not(target_arch = "wasm32"))))]
+        { self.pending_codex = None; }
         self.turn_token_usage = TurnTokenUsage::default();
         self.last_turn_context_window = None;
     }
@@ -338,6 +346,7 @@ impl ChatGuidanceInbox {
 
 pub struct SendMessageOptions {
     pub cancellationToken: Option<MessageCancellationToken>,
+    pub persistTurn: bool,
     pub guidanceInbox: Option<ChatGuidanceInbox>,
     pub message: String,
     pub maxTokens: i32,
@@ -410,6 +419,7 @@ impl SendMessageOptions {
     pub fn new() -> Self {
         Self {
             cancellationToken: None,
+            persistTurn: false,
             guidanceInbox: None,
             message: String::new(),
             maxTokens: 0,
@@ -1213,6 +1223,16 @@ impl EnhancedAIService {
 
     /// Associates completed provider context with the exact persisted application history.
     pub fn commitConversationContext(&self, chatId: &str, participantId: &str, source: Vec<PromptTurn>) {
+        #[cfg(target_os = "android")]
+        {
+            let pending = self.shared_state().pending_codex.take();
+            if let Some(binding) = pending {
+                if let Err(error) = binding.commit(chatId, participantId, &source) {
+                    AppLogger::e(TAG, &format!("Codex thread binding: {error}"));
+                }
+                return;
+            }
+        }
         self.shared_state().conversation_contexts.commit(chatId, participantId, source);
     }
 
@@ -1946,6 +1966,10 @@ impl EnhancedAIService {
         if !self.isExecutionContextActive(&execContext) {
             self.unregisterExecutionContext(&execContext);
             return Ok(());
+        }
+        #[cfg(target_os = "android")]
+        if options.functionType == FunctionType::CHAT && !runtime.textOnly && !options.isSubTask {
+            return codex::execute(self, options, runtime, responseStream, execContext).await;
         }
         let Some(window) = self.prepareSendRequest(&options, &mut runtime, &mut execContext).await? else {
             self.unregisterExecutionContext(&execContext);
