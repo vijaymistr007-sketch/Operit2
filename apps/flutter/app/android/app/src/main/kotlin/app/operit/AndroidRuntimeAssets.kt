@@ -83,8 +83,7 @@ object AndroidRuntimeAssets {
         }
 
         if (abi == "arm64-v8a") {
-            val expected = readAssetText(context, "$runtimeAssetsDirectory/$abi/codex.sha256").trim()
-            ensureCodex(rootfsDir, nativeBusybox, expected) { staging ->
+            ensureCodex(rootfsDir, nativeBusybox) { staging ->
                 // The cached archive may belong to a previous APK.
                 File(staging, "rootfs.tar.gz").also {
                     copyAsset(context, "$runtimeAssetsDirectory/$abi/rootfs.tar.gz.bin", it)
@@ -171,8 +170,8 @@ object AndroidRuntimeAssets {
         }
     }
 
-    internal fun ensureCodex(rootfs: File, nativeBusybox: File, expected: String, archive: (File) -> File) {
-        require(expected.matches(Regex("[0-9a-f]{64}"))) { "Invalid Codex SHA-256" }
+    internal fun ensureCodex(rootfs: File, nativeBusybox: File, archive: (File) -> File) {
+        val expected = "ee3d5dc0b4aa3dd3ad758d580b91dac0e88a464d24e49c4e506d965969bbf6ac"
         val path = "usr/local/bin/codex"
         val executableMode = 0b111_101_101
         val target = File(rootfs, path)

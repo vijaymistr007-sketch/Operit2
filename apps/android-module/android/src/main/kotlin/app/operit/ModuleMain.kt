@@ -2,7 +2,6 @@ package app.operit
 
 import android.os.Process
 import java.io.File
-import java.util.zip.ZipFile
 import kotlin.system.exitProcess
 
 /** Boots the shared Core library in an Android process owned by the privileged Host deployment. */
@@ -21,12 +20,8 @@ object ModuleMain {
             val host = File(arguments[1], "users/0/host")
             if (File(host, "rootfs.sha256").isFile) {
                 check(host.isAbsolute && host.canonicalFile == host) { "Invalid module host path: $host" }
-                val expected = ZipFile(File(deployment, "system/app/Operit/Operit.apk")).use { apk ->
-                    val entry = requireNotNull(apk.getEntry("assets/android-runtime/arm64-v8a/codex.sha256"))
-                    apk.getInputStream(entry).bufferedReader().use { it.readText().trim() }
-                }
                 val busybox = File(library.parentFile, "liboperit_busybox.so")
-                AndroidRuntimeAssets.ensureCodex(File(host, "rootfs"), busybox, expected) {
+                AndroidRuntimeAssets.ensureCodex(File(host, "rootfs"), busybox) {
                     File(deployment, "runtime/assets/rootfs.tar.gz")
                 }
             }

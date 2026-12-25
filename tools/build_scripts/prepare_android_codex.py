@@ -21,7 +21,7 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def prepare(rootfs: Path, checksum: Path) -> None:
+def prepare(rootfs: Path) -> None:
     target = rootfs / "usr/local/bin/codex"
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=rootfs.parent) as directory:
@@ -40,14 +40,14 @@ def prepare(rootfs: Path, checksum: Path) -> None:
                 raise ValueError(f"Expected nonempty regular file: {NAME}")
             with tar.extractfile(member) as source, binary.open("wb") as output:
                 shutil.copyfileobj(source, output)
+        if sha256(binary) != "ee3d5dc0b4aa3dd3ad758d580b91dac0e88a464d24e49c4e506d965969bbf6ac":
+            raise ValueError("Codex executable SHA-256 mismatch")
         binary.chmod(0o755)
         binary.replace(target)
-        checksum.write_bytes(sha256(target).encode("ascii"))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rootfs", type=Path)
-    parser.add_argument("checksum", type=Path)
     args = parser.parse_args()
-    prepare(args.rootfs, args.checksum)
+    prepare(args.rootfs)

@@ -51,13 +51,6 @@ jobs:
           bash tools/runtime/android/build_android_tools_wsl.sh
           bash tools/runtime/android/build_alpine_rootfs_wsl.sh
 
-      - name: Verify bundled Codex CLI
-        working-directory: apps/flutter/app/android/app/src/main/assets/android-runtime/arm64-v8a
-        run: |
-          tar -xzf rootfs.tar.gz.bin -C "$RUNNER_TEMP" ./usr/local/bin/codex
-          test -x "$RUNNER_TEMP/usr/local/bin/codex"
-          printf '%s  %s\n' "$(cat codex.sha256)" "$RUNNER_TEMP/usr/local/bin/codex" | sha256sum -c -
-
       - name: Upload Android terminal runtime
         uses: actions/upload-artifact@v4
         with:
@@ -69,7 +62,6 @@ jobs:
             apps/flutter/app/android/app/src/main/jniLibs/arm64-v8a/liboperit_proot.so
             apps/flutter/app/android/app/src/main/assets/android-runtime/arm64-v8a/rootfs.tar.gz.bin
             apps/flutter/app/android/app/src/main/assets/android-runtime/arm64-v8a/rootfs.tar.gz.bin.sha256
-            apps/flutter/app/android/app/src/main/assets/android-runtime/arm64-v8a/codex.sha256
           if-no-files-found: error
           retention-days: 1
 

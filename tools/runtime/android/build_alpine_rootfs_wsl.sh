@@ -203,7 +203,7 @@ build_rootfs_for_abi() {
     printf '%s\n' "$abi" > "$root_dir/etc/operit-android-abi"
 
     if [[ "$abi" == arm64-v8a ]]; then
-        python3 "$repo_dir/tools/build_scripts/prepare_android_codex.py" "$root_dir" "$output_dir/codex.sha256"
+        python3 "$repo_dir/tools/build_scripts/prepare_android_codex.py" "$root_dir"
     fi
     tar --numeric-owner --sort=name --mtime='UTC 2026-01-01' -cf - -C "$root_dir" . | gzip -n > "$output_path"
     sha256sum "$output_path" > "$output_path.sha256"
