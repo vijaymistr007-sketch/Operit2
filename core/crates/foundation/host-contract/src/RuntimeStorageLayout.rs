@@ -385,6 +385,8 @@ pub const RUNTIME_SYNC_PREFERENCES_PAYLOADS_DIR_PATH: &str = "runtime/sync/prefe
 pub const RUNTIME_MODEL_CONNECTION_TEST_CACHE_DIR_PATH: &str =
     "runtime/cache/model_connection_test";
 pub const RUNTIME_MODELS_DEV_CACHE_DIR_PATH: &str = "runtime/cache/models_dev";
+pub const RUNTIME_CODEX_THREADS: RuntimeStoragePathDefinition =
+    RuntimeStoragePathDefinition::tree("runtime/state/codex_threads", RuntimeStorageOwnership::CoreNode);
 pub const RUNTIME_MARKET_CACHE: RuntimeStoragePathDefinition =
     RuntimeStoragePathDefinition::tree("runtime/cache/market", RuntimeStorageOwnership::CoreNode);
 pub const RUNTIME_LOCAL_MODELS_DIR_PATH: &str = "runtime/models/local";
@@ -600,6 +602,7 @@ pub const RUNTIME_STORAGE_PATH_DEFINITIONS: &[RuntimeStoragePathDefinition] = &[
     RUNTIME_APPLICATION_ZOOM,
     APP_LANGUAGE_PREFERENCES,
     RUNTIME_MODEL_CONNECTION_TESTS,
+    RUNTIME_CODEX_THREADS,
     RUNTIME_MARKET_CACHE,
     // Model weights, native runtimes and installation inventories belong to this node.
     RuntimeStoragePathDefinition::tree(RUNTIME_LOCAL_MODELS_DIR_PATH, RuntimeStorageOwnership::CoreNode),
@@ -705,6 +708,10 @@ mod tests {
 
     #[test]
     fn resolves_registered_runtime_storage_ownership() {
+        assert_eq!(
+            runtimeStorageOwnership("runtime/state/codex_threads/chat.json").unwrap(),
+            RuntimeStorageOwnership::CoreNode
+        );
         assert_eq!(
             runtimeStorageOwnership("runtime/cache/market/updated-v1-2.json").unwrap(),
             RuntimeStorageOwnership::CoreNode

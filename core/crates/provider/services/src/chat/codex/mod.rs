@@ -2,11 +2,11 @@ use super::*;
 use crate::chat::enhance::ConversationContext::sourceFingerprint;
 use crate::chat::llmprovider::AIService::AIService;
 use crate::chat::llmprovider::MediaLinkParser::MediaLinkParser;
-use operit_host_api::{HostError, ManagedRuntimeProgram, RuntimeProcessRequest};
+use operit_host_api::{HostError, ManagedRuntimeProgram, RuntimeProcessRequest, RuntimeStorageHost};
+use operit_util::RuntimeStorageLayout::RUNTIME_CODEX_THREADS;
 use operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot;
 use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
 
 mod config;
 mod events;
@@ -24,7 +24,7 @@ struct Binding {
 
 #[derive(Clone, Debug)]
 pub(super) struct PendingThread {
-    path: PathBuf,
+    path: String,
     chat: String,
     participant: String,
     thread: String,
@@ -32,27 +32,31 @@ pub(super) struct PendingThread {
 }
 
 impl PendingThread {
-    fn resume(&self, history: &[PromptTurn]) -> Result<Option<String>, String> {
-        let bytes = match std::fs::read(&self.path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.to_string()),
-        };
-        let binding: Binding = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    fn resume(&self, storage: &dyn RuntimeStorageHost, history: &[PromptTurn]) -> Result<Option<String>, String> {
+        if !storage.exists(&self.path).map_err(|e| e.to_string())? { return Ok(None); }
+        let bytes = storage.readBytes(&self.path).map_err(|e| e.to_string())?;
+        self.match_history(&bytes, history)
+    }
+
+    fn match_history(&self, bytes: &[u8], history: &[PromptTurn]) -> Result<Option<String>, String> {
+        let binding: Binding = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
         Ok((binding.settings == self.settings && binding.history == sourceFingerprint(history))
             .then_some(binding.thread))
     }
 
     // The rollout can be ahead of the UI after a failed commit, rewind or edited message.
-    pub(super) fn commit(self, chat: &str, participant: &str, source: &[PromptTurn]) -> Result<(), String> {
+    fn encode(&self, chat: &str, participant: &str, source: &[PromptTurn]) -> Result<Vec<u8>, String> {
         if self.chat != chat || self.participant != participant {
             return Err("Codex thread owner changed".into());
         }
-        let bytes = serde_json::to_vec(&Binding {
-            thread: self.thread, settings: self.settings, history: sourceFingerprint(source),
-        }).map_err(|e| e.to_string())?;
-        let tmp = self.path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-        std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(tmp, self.path)).map_err(|e| e.to_string())
+        serde_json::to_vec(&Binding {
+            thread: self.thread.clone(), settings: self.settings, history: sourceFingerprint(source),
+        }).map_err(|e| e.to_string())
+    }
+
+    pub(super) fn commit(self, storage: Option<&dyn RuntimeStorageHost>, chat: &str, participant: &str, source: &[PromptTurn]) -> Result<(), String> {
+        let bytes = self.encode(chat, participant, source)?;
+        storage.ok_or("缺少会话存储")?.writeBytesAtomically(&self.path, &bytes).map_err(|e| e.to_string())
     }
 }
 
@@ -204,18 +208,13 @@ async fn run(
     let context = ToolExecutionManager::currentToolRuntimeContext().ok_or("缺少聊天工具上下文")?;
     let storage = host.runtimeStorageHost.clone().ok_or("缺少工作区存储")?;
     let directory = context.fileDirectory(storage.clone())?.ok_or("当前会话未绑定工作区或输出目录")?;
-    let local = CoreNodeIdentityStore::localVfsPath(&directory, Some(storage))?;
+    let local = CoreNodeIdentityStore::localVfsPath(&directory, Some(storage.clone()))?;
     let vfs = host.vfs()?;
     let cwd = terminal.resolveWorkingDirectory("proot", "bash", local, &|path| {
         vfs.terminalDirectory(terminal, path).map_err(HostError::new)
     }).map_err(|e| e.to_string())?;
     let support = service.provider_runtime_context.shared_support();
-    let mut launch = config::resolve(runtime, options, support.as_ref()).await?;
-    let root = managed.runtimeWorkspaceDir().map_err(|e| e.to_string())?;
-    let home = Path::new(&root).join("codex");
-    let bindings = home.join("operit-threads");
-    std::fs::create_dir_all(&bindings).map_err(|e| e.to_string())?;
-    launch.env.insert("CODEX_HOME".into(), home.to_string_lossy().into_owned());
+    let launch = config::resolve(runtime, options, support.as_ref()).await?;
     let chat = options.chatId.as_deref().ok_or("缺少聊天标识")?;
     let profile = &runtime.chatConfiguration.profile;
     let key = json!([chat, runtime.chatConfiguration.extensionOwner, profile.id]);
@@ -225,11 +224,11 @@ async fn run(
         runtime.chatConfiguration.contextKey, definitions, runtime.permissionMode, account,
         runtime.introPrompt, runtime.userPreferencesText]);
     let mut binding = PendingThread {
-        path: bindings.join(format!("{:x}.json", Sha256::digest(key.to_string().as_bytes()))),
+        path: format!("{}/{:x}.json", RUNTIME_CODEX_THREADS.path, Sha256::digest(key.to_string().as_bytes())),
         chat: chat.into(), participant: profile.id.clone(), thread: String::new(),
         settings: Sha256::digest(settings.to_string().as_bytes()).into(),
     };
-    let previous = if options.persistTurn { binding.resume(&options.chatHistory)? } else { None };
+    let previous = if options.persistTurn { binding.resume(storage.as_ref(), &options.chatHistory)? } else { None };
     let mut items = input(options, &directory, previous.is_some())?;
     let process = managed.startRuntimeProcess(RuntimeProcessRequest {
         program: ManagedRuntimeProgram::Command(CODEX.into()), executablePath: None,
@@ -366,18 +365,16 @@ mod tests {
     #[test]
     fn binding_requires_committed_history_and_identical_settings() {
         let pending = PendingThread {
-            path: std::env::temp_dir().join(format!("operit-{}", uuid::Uuid::new_v4())),
+            path: format!("{}/test.json", RUNTIME_CODEX_THREADS.path),
             chat: "c".into(), participant: "a".into(), thread: "thread-a".into(), settings: [0; 32],
         };
         let source = vec![PromptTurn::new(PromptTurnKind::USER, "first")];
-        assert!(pending.clone().commit("c", "b", &source).is_err());
-        assert_eq!(pending.resume(&source).unwrap(), None);
-        pending.clone().commit("c", "a", &source).unwrap();
-        assert_eq!(pending.resume(&source).unwrap().as_deref(), Some("thread-a"));
-        assert_eq!(pending.resume(&[]).unwrap(), None);
+        assert!(pending.encode("c", "b", &source).is_err());
+        let bytes = pending.encode("c", "a", &source).unwrap();
+        assert_eq!(pending.match_history(&bytes, &source).unwrap().as_deref(), Some("thread-a"));
+        assert_eq!(pending.match_history(&bytes, &[]).unwrap(), None);
         let mut changed = pending.clone();
         changed.settings = [1; 32];
-        assert_eq!(changed.resume(&source).unwrap(), None);
-        std::fs::remove_file(pending.path).unwrap();
+        assert_eq!(changed.match_history(&bytes, &source).unwrap(), None);
     }
 }

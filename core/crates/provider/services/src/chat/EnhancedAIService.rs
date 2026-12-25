@@ -1227,7 +1227,8 @@ impl EnhancedAIService {
         {
             let pending = self.shared_state().pending_codex.take();
             if let Some(binding) = pending {
-                if let Err(error) = binding.commit(chatId, participantId, &source) {
+                let host = self.tool_handler.getContext();
+                if let Err(error) = binding.commit(host.runtimeStorageHost.as_deref(), chatId, participantId, &source) {
                     AppLogger::e(TAG, &format!("Codex thread binding: {error}"));
                 }
                 return;

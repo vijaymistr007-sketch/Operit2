@@ -62,6 +62,11 @@ impl ManagedRuntimeHost for AndroidManagedRuntimeHost {
         let mut command = buildAndroidProotCommand(&executable, request.cwd.as_deref())?;
         command.args(request.args);
         command.envs(request.env);
+        if executable == "/usr/local/bin/codex" {
+            let home = std::path::PathBuf::from(self.runtimeWorkspaceDir()?).join("codex");
+            std::fs::create_dir_all(&home)?;
+            command.env("CODEX_HOME", home);
+        }
         command.env_remove(PROOT_NO_SECCOMP);
         command.stdin(Stdio::piped());
         command.stdout(Stdio::piped());
