@@ -25,16 +25,36 @@ pub(super) struct Launch {
     pub(super) provider: Option<String>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Route {
+    ChatGpt,
+    Responses,
+    Operit,
+}
+
+pub(super) fn route(kind: &ApiProviderType, endpoint: &str) -> Route {
+    use ApiProviderType::*;
+    match kind {
+        OPENAI_CODEX => Route::ChatGpt,
+        OPENAI_RESPONSES | OPENAI_RESPONSES_GENERIC => Route::Responses,
+        DEEPSEEK | OPENAI | OPENAI_GENERIC | OPENAI_LOCAL if Url::parse(endpoint.trim()).is_ok_and(|url| {
+            url.path().trim_end_matches('/').ends_with("/responses")
+        }) => Route::Responses,
+        _ => Route::Operit,
+    }
+}
+
 pub(super) async fn resolve(
     runtime: &crate::chat::EnhancedAIService::SendMessageRuntime,
     options: &crate::chat::EnhancedAIService::SendMessageOptions,
     support: &dyn ProviderRuntimeSupport,
+    bridge: Option<&super::bridge::Bridge>,
 ) -> Result<Launch, String> {
     let config = &runtime.modelConfig;
-    let provider = provider_id(&config.apiProviderType, &config.apiProviderTypeId)?;
+    let provider = if config.apiProviderType == ApiProviderType::OPENAI_CODEX { "openai" } else { CUSTOM_PROVIDER };
     let model = config.modelId.trim();
     if model.is_empty() || model.contains(char::is_control) {
-        return Err("Codex requires a valid model ID".into());
+        return Err("请在模型设置中填写有效的模型 ID".into());
     }
     let thinking = RequestThinking::for_model(
         &config.thinking,
@@ -50,13 +70,20 @@ pub(super) async fn resolve(
         ],
         env: BTreeMap::from([("RUST_LOG".into(), "off".into())]),
         model: model.to_owned(),
-        effort: reasoning_effort(&thinking)?,
+        effort: if bridge.is_some() { None } else { reasoning_effort(&thinking)? },
         login: None,
         provider: Some(provider.to_owned()),
     };
-    let headers = AIServiceFactory::parse_custom_headers(&config.customHeaders)
-        .map_err(|_| "Invalid Codex provider headers")?;
-    if provider == "openai" {
+    let headers = if bridge.is_some() { BTreeMap::new() } else {
+        AIServiceFactory::parse_custom_headers(&config.customHeaders).map_err(|_| "供应商请求头格式不正确")?
+    };
+    if let Some(bridge) = bridge {
+        configure_responses(&mut launch, &bridge.base, bridge.key.clone(), headers)?;
+        // Operit's provider already owns retries and credential rotation.
+        for setting in ["request_max_retries", "stream_max_retries"] {
+            launch.args.extend(["-c".into(), format!("model_providers.{CUSTOM_PROVIDER}.{setting}=0")]);
+        }
+    } else if provider == "openai" {
         if !headers.is_empty() {
             return Err("Codex ChatGPT login does not support custom headers".into());
         }
@@ -70,7 +97,7 @@ pub(super) async fn resolve(
         let key = if config.useMultipleApiKeys {
             support
                 .reserveProviderApiKey(&config.providerId)
-                .map_err(|_| "No available Codex provider API key")?
+                .map_err(|_| "当前供应商没有可用的 API Key")?
         } else {
             config.apiKey.clone()
         };
@@ -83,44 +110,31 @@ pub(super) async fn resolve(
     Ok(launch)
 }
 
-fn provider_id(kind: &ApiProviderType, id: &str) -> Result<&'static str, String> {
-    if ApiProviderType::fromProviderTypeId(id).as_ref() != Some(kind) {
-        return Err("Codex provider type does not match the selected protocol".into());
-    }
-    match kind {
-        ApiProviderType::OPENAI_CODEX => Ok("openai"),
-        ApiProviderType::OPENAI_RESPONSES | ApiProviderType::OPENAI_RESPONSES_GENERIC => {
-            Ok(CUSTOM_PROVIDER)
-        }
-        _ => Err("Codex requires OPENAI_CODEX, OPENAI_RESPONSES or OPENAI_RESPONSES_GENERIC".into()),
-    }
-}
-
 fn reasoning_effort(thinking: &RequestThinking) -> Result<Option<String>, String> {
     let mut request = json!({});
     ThinkingDialect::Responses
         .apply(&mut request, thinking)
-        .map_err(|_| "Unsupported Codex reasoning level for this model")?;
+        .map_err(|_| "当前模型不支持所选推理强度，请在模型设置中更改")?;
     Ok(request.pointer("/reasoning/effort").and_then(Value::as_str).map(str::to_owned))
 }
 
 fn responses_base(endpoint: &str) -> Result<String, String> {
     let endpoint = endpoint.trim();
     let completed = EndpointCompleter::completeResponsesEndpoint(endpoint);
-    let url = Url::parse(&completed).map_err(|_| "Invalid Codex Responses endpoint")?;
+    let url = Url::parse(&completed).map_err(|_| "Responses API 地址格式无效")?;
     let local = match url.host() {
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
         Some(Host::Ipv6(ip)) => ip.is_loopback(),
         Some(Host::Domain(name)) => name == "localhost",
-        None => return Err("Codex Responses endpoint requires a host".into()),
+        None => return Err("Responses API 地址缺少主机名".into()),
     };
     if url.scheme() != "https" && !(local && url.scheme() == "http") {
-        return Err("Codex requires HTTPS except on loopback".into());
+        return Err("除本机回环地址外，Responses 接口需要使用 HTTPS".into());
     }
     if !url.username().is_empty() || url.password().is_some() || url.query().is_some()
         || url.fragment().is_some() || url.port() == Some(0) || endpoint.contains(char::is_control)
     {
-        return Err("Invalid Codex endpoint; credentials and URL parameters are not supported".into());
+        return Err("Responses API 地址不能包含账号、密码或查询参数".into());
     }
     let path = url.path().trim_end_matches('/');
     let base = url.as_str().trim_end_matches('/');
@@ -128,7 +142,7 @@ fn responses_base(endpoint: &str) -> Result<String, String> {
         return Ok(base.trim_end_matches('/').to_owned());
     }
     if endpoint.ends_with('#') || path.ends_with("/completions") || path.ends_with("/messages") {
-        return Err("Codex requires a Responses API base URL or a /responses endpoint".into());
+        return Err("当前选择的是 Responses 协议，请填写 API 基址或以 /responses 结尾的完整地址".into());
     }
     Ok(base.to_owned())
 }
@@ -140,7 +154,7 @@ fn configure_responses(
     headers: BTreeMap<String, String>,
 ) -> Result<(), String> {
     if key.trim().is_empty() || http::HeaderValue::try_from(key.as_str()).is_err() {
-        return Err("Codex requires a valid Responses API key".into());
+        return Err("请填写有效的 Responses API Key".into());
     }
     let prefix = format!("model_providers.{CUSTOM_PROVIDER}");
     launch.env.insert(API_KEY_ENV.into(), key);
@@ -231,14 +245,20 @@ mod tests {
     use operit_model::ModelThinking::{ModelThinkingSpec, ThinkingLevel};
 
     #[test]
-    fn only_explicit_responses_protocols_are_accepted() {
+    fn routes_by_wire_protocol_not_model_name() {
         use ApiProviderType::*;
-        assert_eq!(provider_id(&OPENAI_CODEX, "OPENAI_CODEX").unwrap(), "openai");
+        assert_eq!(route(&OPENAI_CODEX, ""), Route::ChatGpt);
         for kind in [OPENAI_RESPONSES, OPENAI_RESPONSES_GENERIC] {
-            assert_eq!(provider_id(&kind, kind.name()).unwrap(), CUSTOM_PROVIDER);
+            assert_eq!(route(&kind, "https://example.org/v2"), Route::Responses);
         }
-        assert!(provider_id(&OPENAI, "OPENAI").is_err());
-        assert!(provider_id(&OPENAI_CODEX, "OPENAI_RESPONSES").is_err());
+        for kind in [DEEPSEEK, OPENAI_GENERIC, OPENAI] {
+            assert_eq!(route(&kind, "https://example.org/v2/responses/"), Route::Responses);
+            assert_eq!(route(&kind, "https://example.org/v2/chat/completions"), Route::Operit);
+        }
+        for kind in [DEEPSEEK, ANTHROPIC, GOOGLE, GEMINI_GENERIC, OLLAMA, OPENROUTER, LOCAL_MODEL, OTHER] {
+            assert_eq!(route(&kind, "https://example.org/v2"), Route::Operit);
+        }
+        assert_eq!(route(&LOCAL_GATEWAY, "http://localhost:9000/v2/responses"), Route::Operit);
     }
 
     #[test]
@@ -261,6 +281,8 @@ mod tests {
         for (input, expected) in [
             ("https://example.org", "https://example.org/v1"),
             ("https://example.org/proxy/v1/responses/", "https://example.org/proxy/v1"),
+            ("https://example.org/proxy/v2/", "https://example.org/proxy/v2"),
+            ("https://example.org/v2/responses", "https://example.org/v2"),
             ("http://127.0.0.1:9000/v1/", "http://127.0.0.1:9000/v1"),
             ("https://example.org/responses#", "https://example.org"),
         ] {

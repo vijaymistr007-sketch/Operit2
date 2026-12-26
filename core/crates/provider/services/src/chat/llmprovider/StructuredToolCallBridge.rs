@@ -234,12 +234,24 @@ impl StructuredToolCallBridge {
                         "function": {
                             "name": tool.name,
                             "description": fullDescription,
-                            "parameters": Self::buildSchemaFromStructured(tool.parametersStructured.as_deref().unwrap_or(&[])),
+                            "parameters": Self::nestedToolSchema(tool).unwrap_or_else(||
+                                Self::buildSchemaFromStructured(tool.parametersStructured.as_deref().unwrap_or(&[]))),
                         }
                     })
                 })
                 .collect(),
         )
+    }
+
+    /// A flat ToolParameterSchema cannot carry nested object fields, array items or union types.
+    pub(super) fn nestedToolSchema(tool: &ToolPrompt) -> Option<Value> {
+        let schema = serde_json::from_str::<Value>(&tool.parameters).ok()?;
+        let properties = schema.get("properties")?.as_object()?;
+        let nested = properties.values().any(|field| {
+            field["type"].is_array() || ["items", "properties", "enum", "anyOf", "oneOf", "$ref"]
+                .iter().any(|key| field.get(*key).is_some())
+        });
+        nested.then_some(schema)
     }
 
     /// Retains declared parameter types, required fields and defaults.

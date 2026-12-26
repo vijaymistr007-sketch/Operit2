@@ -1,5 +1,6 @@
 //! Structural endpoint-path derivation for catalog model discovery.
 
+use crate::chat::llmprovider::EndpointCompleter::is_api_version;
 use url::Url;
 
 /// Derives a model-list path without discarding the configured gateway prefix.
@@ -43,13 +44,5 @@ pub(super) fn models_path(endpoint: &Url, catalog_path: &str) -> Result<String, 
             segments.extend_from_slice(&catalog_segments[overlap..]);
             Ok(format!("/{}", segments.join("/")))
         }
-    }
-}
-
-/// Recognizes a complete numeric API-version segment rather than a substring.
-fn is_api_version(segment: &str) -> bool {
-    match segment.as_bytes() {
-        [b'v' | b'V', number @ ..] => !number.is_empty() && number.iter().all(u8::is_ascii_digit),
-        _ => false,
     }
 }

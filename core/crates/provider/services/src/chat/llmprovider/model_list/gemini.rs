@@ -19,7 +19,7 @@ pub(super) fn request_url(
         operation.path.clone()
     } else {
         let index = segments.iter().enumerate().rfind(|(index, segment)| {
-            matches!(**segment, "v1" | "v1beta")
+            (**segment == "v1beta" || crate::chat::llmprovider::EndpointCompleter::is_api_version(segment))
                 && (index + 1 == segments.len() || segments[index + 1] == "models")
         }).map(|(index, _)| index).ok_or_else(|| format!(
             "unsupported Google model-list endpoint path: {}", url.path()

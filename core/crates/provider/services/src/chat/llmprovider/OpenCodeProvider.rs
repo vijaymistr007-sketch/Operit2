@@ -166,7 +166,9 @@ impl OpenCodeRouting {
     /// Returns whether an endpoint is the OpenCode Go gateway.
     pub fn is_go(endpoint: &str) -> bool {
         let trimmed = endpoint.trim().trim_end_matches('/').to_ascii_lowercase();
-        trimmed.ends_with("/zen/go") || trimmed.ends_with("/zen/go/v1")
+        trimmed.ends_with("/zen/go") || trimmed.rsplit_once('/').is_some_and(|(base, version)| {
+            base.ends_with("/zen/go") && super::EndpointCompleter::is_api_version(version)
+        })
     }
 
     /// Applies OpenCode's client identity and stable provider-scoped Go session.
@@ -203,10 +205,10 @@ impl OpenCodeRouting {
         )
     }
 
-    /// Normalizes a Zen or Go endpoint to its v1 API base.
+    /// Defaults to v1 only when no version was configured.
     fn normalized_base(endpoint: &str) -> String {
         let trimmed = endpoint.trim().trim_end_matches('/');
-        if trimmed.ends_with("/v1") {
+        if trimmed.rsplit('/').next().is_some_and(super::EndpointCompleter::is_api_version) {
             trimmed.to_string()
         } else {
             format!("{trimmed}/v1")

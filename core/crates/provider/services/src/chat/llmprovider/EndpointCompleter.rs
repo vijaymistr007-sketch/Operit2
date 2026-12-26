@@ -3,6 +3,19 @@ use url::Url;
 
 pub struct EndpointCompleter;
 
+pub(crate) fn is_api_version(segment: &str) -> bool {
+    match segment.as_bytes() {
+        [b'v' | b'V', number @ ..] => !number.is_empty() && number.iter().all(u8::is_ascii_digit),
+        _ => false,
+    }
+}
+
+fn append_resource(endpoint: &str, resource: &str) -> String {
+    let split = endpoint.find(['?', '#']).unwrap_or(endpoint.len());
+    let (base, suffix) = endpoint.split_at(split);
+    format!("{}/{resource}{suffix}", base.trim_end_matches('/'))
+}
+
 impl EndpointCompleter {
     /// Completes an OpenAI-compatible chat endpoint when the user supplied a host or version path.
     pub fn completeEndpoint(endpoint: &str) -> String {
@@ -11,16 +24,15 @@ impl EndpointCompleter {
             return trimmedEndpoint.trim_end_matches('#').to_string();
         }
 
-        let endpointWithoutSlash = trimmedEndpoint.trim_end_matches('/');
         let path = parse_path(trimmedEndpoint);
 
         if let Some(path) = path {
             let pathWithoutSlash = path.trim_end_matches('/');
             if pathWithoutSlash.is_empty() {
-                return format!("{endpointWithoutSlash}/v1/chat/completions");
+                return append_resource(trimmedEndpoint, "v1/chat/completions");
             }
-            if pathWithoutSlash.to_ascii_lowercase().ends_with("/v1") {
-                return format!("{endpointWithoutSlash}/chat/completions");
+            if pathWithoutSlash.rsplit('/').next().is_some_and(is_api_version) {
+                return append_resource(trimmedEndpoint, "chat/completions");
             }
         }
 
@@ -34,16 +46,15 @@ impl EndpointCompleter {
             return trimmedEndpoint.trim_end_matches('#').to_string();
         }
 
-        let endpointWithoutSlash = trimmedEndpoint.trim_end_matches('/');
         let path = parse_path(trimmedEndpoint);
 
         if let Some(path) = path {
             let pathWithoutSlash = path.trim_end_matches('/');
             if pathWithoutSlash.is_empty() {
-                return format!("{endpointWithoutSlash}/v1/responses");
+                return append_resource(trimmedEndpoint, "v1/responses");
             }
-            if pathWithoutSlash.to_ascii_lowercase().ends_with("/v1") {
-                return format!("{endpointWithoutSlash}/responses");
+            if pathWithoutSlash.rsplit('/').next().is_some_and(is_api_version) {
+                return append_resource(trimmedEndpoint, "responses");
             }
         }
 
@@ -60,7 +71,6 @@ impl EndpointCompleter {
             return trimmedEndpoint.trim_end_matches('#').to_string();
         }
 
-        let endpointWithoutSlash = trimmedEndpoint.trim_end_matches('/');
         match providerType {
             ApiProviderType::OPENAI_RESPONSES | ApiProviderType::OPENAI_RESPONSES_GENERIC => {
                 Self::completeResponsesEndpoint(endpoint)
@@ -69,16 +79,16 @@ impl EndpointCompleter {
                 if let Some(path) = parse_path(trimmedEndpoint) {
                     let pathWithoutSlash = path.trim_end_matches('/');
                     if pathWithoutSlash.is_empty() {
-                        return format!("{endpointWithoutSlash}/v1/messages");
+                        return append_resource(trimmedEndpoint, "v1/messages");
                     }
                     if pathWithoutSlash
                         .to_ascii_lowercase()
                         .ends_with("/anthropic")
                     {
-                        return format!("{endpointWithoutSlash}/v1/messages");
+                        return append_resource(trimmedEndpoint, "v1/messages");
                     }
-                    if pathWithoutSlash.to_ascii_lowercase().ends_with("/v1") {
-                        return format!("{endpointWithoutSlash}/messages");
+                    if pathWithoutSlash.rsplit('/').next().is_some_and(is_api_version) {
+                        return append_resource(trimmedEndpoint, "messages");
                     }
                 }
                 endpoint.to_string()
@@ -110,6 +120,22 @@ fn parse_path(endpoint: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versioned_gateway_preserves_prefix_protocol_and_query() {
+        use ApiProviderType::*;
+        for (kind, resource) in [(OPENAI_GENERIC, "chat/completions"), (DEEPSEEK, "chat/completions"),
+            (OPENAI_RESPONSES_GENERIC, "responses"), (ANTHROPIC_GENERIC, "messages")] {
+            let url = format!("https://example.com/proxy/v2/{resource}?region=test");
+            assert_eq!(EndpointCompleter::completeEndpointForProviderType(
+                "https://example.com/proxy/v2/?region=test", kind.clone()), url);
+            assert_eq!(EndpointCompleter::completeEndpointForProviderType(&url, kind), url);
+        }
+        for path in ["v2gateway", "v2-beta", "gateway/v2#"] {
+            let url = format!("https://example.com/{path}");
+            assert_eq!(EndpointCompleter::completeEndpoint(&url), url.trim_end_matches('#'));
+        }
+    }
 
     /// Keeps an already complete SenseNova chat endpoint unchanged.
     #[test]

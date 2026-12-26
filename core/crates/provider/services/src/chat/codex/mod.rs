@@ -8,8 +8,11 @@ use operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot;
 use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
 use sha2::{Digest, Sha256};
 
+mod bridge;
 mod config;
 mod events;
+mod input;
+mod output;
 mod protocol;
 mod tools;
 
@@ -214,13 +217,18 @@ async fn run(
         vfs.terminalDirectory(terminal, path).map_err(HostError::new)
     }).map_err(|e| e.to_string())?;
     let support = service.provider_runtime_context.shared_support();
-    let launch = config::resolve(runtime, options, support.as_ref()).await?;
+    let config = &runtime.modelConfig;
+    let bridge = if config::route(&config.apiProviderType, &config.apiEndpoint) == config::Route::Operit {
+        let server = host.httpServerHost.as_deref().ok_or("当前设备未提供模型协议转换所需的 HTTP 服务")?;
+        Some(bridge::Bridge::bind(server).await?)
+    } else { None };
+    let launch = config::resolve(runtime, options, support.as_ref(), bridge.as_ref()).await?;
     let chat = options.chatId.as_deref().ok_or("缺少聊天标识")?;
     let profile = &runtime.chatConfiguration.profile;
     let key = json!([chat, runtime.chatConfiguration.extensionOwner, profile.id]);
     let definitions = tools.definitions();
     let account = launch.login.as_ref().and_then(|login| login["chatgptAccountId"].as_str()).map(str::to_owned);
-    let settings = json!([cwd, runtime.modelConfig.providerId, runtime.modelConfig.apiEndpoint,
+    let settings = json!([cwd, config.providerId, config.apiProviderTypeId, config.apiEndpoint, config.modelId,
         runtime.chatConfiguration.contextKey, definitions, runtime.permissionMode, account,
         runtime.introPrompt, runtime.userPreferencesText]);
     let mut binding = PendingThread {
@@ -275,8 +283,20 @@ async fn run(
     let mut changes = HashMap::<String, Value>::new();
     service.shared_state().responseRound = 1;
     service.setInputProcessingState(InputProcessingState::Receiving { message: "enhanced_receiving_response".into() });
+    // The same provider future must survive every app-server notification during streaming.
+    let forwarding = async {
+        match bridge {
+            Some(proxy) => proxy.forward(runtime, options).await,
+            None => std::future::pending::<String>().await,
+        }
+    };
+    tokio::pin!(forwarding);
     loop {
-        let packet = client.next().await?;
+        let packet = tokio::select! {
+            biased;
+            error = &mut forwarding => return Err(error),
+            packet = client.next() => packet?,
+        };
         let Some(method) = packet["method"].as_str() else { continue; };
         let params = &packet["params"];
         if let Some(id) = packet.get("id").cloned() {

@@ -387,11 +387,13 @@ impl GeminiProvider {
                 } else {
                     tool.description.clone()
                 };
-                json!({
-                    "name": tool.name,
-                    "description": full_description,
-                    "parameters": build_schema_from_structured(tool.parametersStructured.as_deref().unwrap_or(&[])),
-                })
+                let mut declaration = json!({"name": tool.name, "description": full_description});
+                if let Some(schema) = StructuredToolCallBridge::nestedToolSchema(tool) {
+                    declaration["parametersJsonSchema"] = schema;
+                } else {
+                    declaration["parameters"] = build_schema_from_structured(tool.parametersStructured.as_deref().unwrap_or(&[]));
+                }
+                declaration
             })
             .collect()
     }
@@ -470,7 +472,7 @@ impl GeminiProvider {
         } else {
             "generateContent"
         };
-        let url = format!("{base_url}/v1beta/models/{}:{method}", self.model_name);
+        let url = format!("{base_url}/models/{}:{method}", self.model_name);
         let mut url = url::Url::parse(&url)
             .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;
         if stream {
@@ -855,11 +857,21 @@ fn build_schema_from_structured(params: &[operit_model::ToolPrompt::ToolParamete
 }
 
 fn determine_base_url(endpoint: &str) -> String {
-    let trimmed = endpoint.trim_end_matches('/');
-    if let Some(index) = trimmed.find("/v1beta") {
-        return trimmed[..index].to_string();
+    let trimmed = endpoint.split(['?', '#']).next().unwrap_or_default().trim_end_matches('/');
+    let base = trimmed.rsplit_once("/models/").map_or(trimmed, |(base, _)| base);
+    let base = base.strip_suffix("/models").unwrap_or(base);
+    if base.ends_with("/v1beta") || base.rsplit('/').next().is_some_and(super::EndpointCompleter::is_api_version) {
+        base.to_owned()
+    } else {
+        format!("{base}/v1beta")
     }
-    trimmed.to_string()
+}
+
+#[test]
+fn custom_gemini_version_is_not_followed_by_v1beta() {
+    assert_eq!(determine_base_url("https://example.com/proxy/v2/"), "https://example.com/proxy/v2");
+    assert_eq!(determine_base_url("https://example.com/v2/models/demo:generateContent"), "https://example.com/v2");
+    assert_eq!(determine_base_url("https://example.com"), "https://example.com/v1beta");
 }
 
 fn opt_gemini_thought_signature(value: &Value) -> Option<String> {

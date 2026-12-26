@@ -87,6 +87,7 @@ fn google_model_list_preserves_configured_origin_and_version() {
         ("https://example.com", "https://example.com/v1beta/models"),
         ("https://example.com/v1", "https://example.com/v1/models"),
         ("https://example.com/v1/", "https://example.com/v1/models"),
+        ("https://example.com/v2/", "https://example.com/v2/models"),
         (
             "https://example.com/v1/models",
             "https://example.com/v1/models",
@@ -475,6 +476,10 @@ fn opencode_model_urls_preserve_zen_and_go_base_paths() {
             "https://opencode.ai/zen/go/v1/models",
         ),
         (
+            "https://gateway.example/proxy/zen/go/v2",
+            "https://gateway.example/proxy/zen/go/v2/models",
+        ),
+        (
             "https://gateway.example/proxy/zen/go",
             "https://gateway.example/proxy/zen/go/v1/models",
         ),
@@ -583,6 +588,8 @@ fn catalog_model_urls_preserve_nested_gateway_paths() {
             ("/a/b/c/V1", "/a/b/c/V1/models"),
             ("/a/b/c/v2", "/a/b/c/v2/models"),
             ("/a/b/c/v2/responses", "/a/b/c/v2/models"),
+            ("/a/b/c/v2/chat/completions", "/a/b/c/v2/models"),
+            ("/a/b/c/v2/messages", "/a/b/c/v2/models"),
             ("/v1gateway/a/b/c", "/v1gateway/a/b/c/v1/models"),
             ("/a/v1/b/v2/c/v3/chat/completions", "/a/v1/b/v2/c/v3/models"),
             ("/a%20b/c%2Fd/v1/chat/completions", "/a%20b/c%2Fd/v1/models"),

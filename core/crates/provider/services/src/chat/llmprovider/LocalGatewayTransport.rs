@@ -37,9 +37,10 @@ pub fn protocol(endpoint: &str) -> Result<ApiProviderType, String> {
     match url.path().trim_end_matches('/').rsplit('/').next() {
         Some("messages") => Ok(ApiProviderType::ANTHROPIC_GENERIC),
         Some("responses") => Ok(ApiProviderType::OPENAI_RESPONSES_GENERIC),
-        Some("" | "v1" | "completions") => Ok(ApiProviderType::OPENAI_GENERIC),
+        Some("" | "completions") => Ok(ApiProviderType::OPENAI_GENERIC),
+        Some(version) if super::EndpointCompleter::is_api_version(version) => Ok(ApiProviderType::OPENAI_GENERIC),
         _ => Err(
-            "Local gateway endpoint must end in /v1, /chat/completions, /responses, or /messages"
+            "Local gateway endpoint must end in an API version, /chat/completions, /responses, or /messages"
                 .into(),
         ),
     }
@@ -433,6 +434,10 @@ mod tests {
         for (path, expected) in [
             ("", ApiProviderType::OPENAI_GENERIC),
             ("/v1", ApiProviderType::OPENAI_GENERIC),
+            ("/proxy/v2/", ApiProviderType::OPENAI_GENERIC),
+            ("/v2/chat/completions", ApiProviderType::OPENAI_GENERIC),
+            ("/v2/responses", ApiProviderType::OPENAI_RESPONSES_GENERIC),
+            ("/v2/messages", ApiProviderType::ANTHROPIC_GENERIC),
             ("/v1/chat/completions", ApiProviderType::OPENAI_GENERIC),
             ("/v1/responses", ApiProviderType::OPENAI_RESPONSES_GENERIC),
             ("/v1/messages", ApiProviderType::ANTHROPIC_GENERIC),
